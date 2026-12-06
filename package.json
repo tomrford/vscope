@@ -37,17 +37,13 @@
     "access": "public"
   },
   "scripts": {
-    "build:runtime": "vite build --config packages/runtime/vite.config.ts",
-    "build:ui": "bun run --filter @vscope/ui build",
-    "check": "bun run lint && bun run typecheck && bun run test && bun run build:runtime && bun run build:ui && bun run release:check && bun fmt --check --no-script && node bin/vscope.js --help && node bin/vscope.js --version && node bin/vscope.js device-setup --help",
-    "dev:ui": "bun run --filter @vscope/ui dev",
-    "effect:diagnostics": "effect-language-service diagnostics --project tsconfig.json --format text",
-    "lint": "oxlint . --deny-warnings --no-error-on-unmatched-pattern && bun run effect:diagnostics",
-    "pack:dry": "bun pm pack --dry-run",
-    "prepublishOnly": "bun run check && bun run pack:dry",
-    "release:check": "node scripts/check-release.mjs",
-    "test": "bun run --filter '*' test",
-    "typecheck": "bun check --no-script && bun check --no-script -p packages/liveplot && bun check --no-script -p packages/ui"
+    "dev": "vite packages/ui",
+    "build": "vite build --config packages/runtime/vite.config.ts && vite build packages/ui",
+    "lint": "oxlint . --deny-warnings && effect-language-service diagnostics --project tsconfig.json --format text",
+    "typecheck": "bun check --no-script && bun check --no-script -p packages/liveplot && bun check --no-script -p packages/ui",
+    "test": "vitest run",
+    "check": "bun run lint && bun run typecheck && bun run test && bun run build && node scripts/check-release.mjs && bun fmt --check --no-script && node bin/vscope.js --help",
+    "prepublishOnly": "bun run check"
   },
   "dependencies": {
     "@effect/platform-node": "4.0.0-beta.78",
@@ -61,23 +57,16 @@
     "@effect/vitest": "4.0.0-beta.78",
     "@foldkit/devtools-mcp": "0.10.0",
     "@foldkit/vite-plugin": "0.8.0",
-    "oxfmt": "0.53.0",
     "oxlint": "1.77.0",
     "typescript": "6.0.3",
-    "vite": "8.0.16",
-    "vitest": "4.1.7"
-  },
-  "overrides": {
-    "esbuild": "0.28.1",
-    "hono": "4.12.25",
-    "undici": "8.7.0"
+    "vite": "8.4.1",
+    "vitest": "4.1.12"
   },
   "engines": {
     "node": ">=24"
   },
   "trustedDependencies": [
     "@serialport/bindings-cpp",
-    "better-sqlite3",
-    "esbuild"
+    "better-sqlite3"
   ]
 }

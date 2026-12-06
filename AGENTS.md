@@ -9,7 +9,7 @@ Node.js 26.4 and later can stall serialport callbacks on Windows; see [upstream 
 
 ```sh
 bun install --frozen-lockfile
-bun run dev:ui
+bun run dev
 bun run check
 ```
 

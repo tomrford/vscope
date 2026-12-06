@@ -94,7 +94,7 @@ node bin/vscope.js
 Start the UI development server in another terminal:
 
 ```bash
-bun run dev:ui
+bun run dev
 ```
 
 The development UI runs at <http://127.0.0.1:5173> and connects to the runtime at <http://127.0.0.1:5174>.
