@@ -32,6 +32,7 @@ import {
   type VScopeTriggerMode as VScopeTriggerModeValue,
 } from "./protocol";
 import {
+  listSerialPorts,
   makeSerialDriver,
   SerialCloseError,
   type SerialCallback,
@@ -576,6 +577,40 @@ describe("@vscope/serial device", () => {
       }
       expect(closeExit._tag).toBe("Success");
       expect(closeAttempts).toBe(1);
+    }),
+  );
+});
+
+describe("@vscope/serial ports", () => {
+  it.effect("lists ports whose metadata fields are undefined", () =>
+    Effect.gen(function* () {
+      // serialport reports missing metadata as explicit undefined values, e.g. macOS debug-console.
+      const driver: SerialDriver = {
+        list: () =>
+          Promise.resolve([
+            {
+              path: "/dev/tty.debug-console",
+              manufacturer: undefined,
+              serialNumber: undefined,
+              pnpId: undefined,
+              locationId: undefined,
+              productId: undefined,
+              vendorId: undefined,
+            },
+            { path: "/dev/tty.usbmodem1", manufacturer: "vscope", vendorId: "1234" },
+          ]),
+        open: () => {
+          throw new Error("not used");
+        },
+      };
+
+      const ports = yield* listSerialPorts(driver);
+
+      expect(ports.map((port) => port.path)).toEqual([
+        "/dev/tty.debug-console",
+        "/dev/tty.usbmodem1",
+      ]);
+      expect(ports[1]?.manufacturer).toBe("vscope");
     }),
   );
 });

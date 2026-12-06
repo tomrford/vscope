@@ -169,12 +169,12 @@ export class RuntimeFramePayload extends Schema.Class<RuntimeFramePayload>("Runt
 
 export class RuntimePortInfo extends Schema.Class<RuntimePortInfo>("RuntimePortInfo")({
   path: Schema.String,
-  manufacturer: Schema.optionalKey(Schema.String),
-  serialNumber: Schema.optionalKey(Schema.String),
-  pnpId: Schema.optionalKey(Schema.String),
-  locationId: Schema.optionalKey(Schema.String),
-  productId: Schema.optionalKey(Schema.String),
-  vendorId: Schema.optionalKey(Schema.String),
+  manufacturer: Schema.optional(Schema.String),
+  serialNumber: Schema.optional(Schema.String),
+  pnpId: Schema.optional(Schema.String),
+  locationId: Schema.optional(Schema.String),
+  productId: Schema.optional(Schema.String),
+  vendorId: Schema.optional(Schema.String),
 }) {}
 
 export class RuntimeDeviceInfo extends Schema.Class<RuntimeDeviceInfo>("RuntimeDeviceInfo")({
