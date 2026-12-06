@@ -15,14 +15,14 @@ import {
 } from "@vscope/shared";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Option } from "effect";
-import { Story } from "effect/ui/testing";
+import { AsyncResult } from "effect/reactivity";
+import { type Steps, Story } from "effect/ui/testing";
 
 import {
   AppLogic,
   ClearActivity,
   ConnectDevice,
   DeleteSnapshot,
-  LoadSnapshotSamples,
   Message,
   PatchSettings,
   RefreshPorts,
@@ -30,19 +30,58 @@ import {
   SetChannelMap,
   SetSnapshotFavorite,
   WriteRtValue,
+  daemonState,
+  deviceState,
   resolvedTheme,
+  restoreModel,
+  runtimeLink,
+  viewerSnapshots,
   type Model,
 } from "./model.ts";
+import { RuntimeLinkLost, SnapshotUnknown } from "./queries.ts";
 import { AppRoute } from "./route.ts";
 
 const liveRoute = Option.getOrThrow(AppRoute.parse("/"));
 
-// A story from `start`, or from `init` on the live route, with init's port
-// scan dropped so each test accounts only for the Commands it causes.
-const story = (start?: Model) =>
+const runtimeApp = (settings = DEFAULT_SETTINGS) =>
+  RuntimeAppDto.make({
+    bootedAt: "2026-07-12T00:00:00.000Z",
+    updatedAt: "2026-07-12T00:00:00.000Z",
+    status: "ready",
+    settings,
+    settingsRecovery: noRecovery,
+    activity: [],
+    logs: [],
+  });
+
+// Every facet holding a value: the daemon is reachable, with no device.
+type Facets = Steps.Given<typeof AppLogic>;
+const facets: Facets = {
+  app: runtimeApp(),
+  activeDevice: null,
+  config: null,
+  status: null,
+  snapshots: [],
+};
+
+// A story from `start`, or from `init` on the live route, with every facet
+// loaded (overridden by `results`) and init's port scan dropped, so each test
+// accounts only for the Commands it causes.
+const story = (start?: Model, results?: Facets) =>
   Story.make(AppLogic, { route: start?.route ?? liveRoute }).pipe(
-    Effect.map((s) => s.given((model) => start ?? model)),
+    Effect.map((s) => s.given((model) => start ?? model, { ...facets, ...results })),
   );
+
+const linkLost = new RuntimeLinkLost({ reason: "socket closed" });
+
+// The facets that open with the App, still waiting for their first value.
+const facetsLoading = <S extends Steps.Steps<typeof AppLogic>>(s: S): S =>
+  s
+    .keepPending("app")
+    .keepPending("activeDevice")
+    .keepPending("config")
+    .keepPending("status")
+    .keepPending("snapshots");
 
 const activeDevice = (connected: boolean) =>
   RuntimeActiveDevice.make({
@@ -90,12 +129,24 @@ describe("@vscope/ui model", () => {
     Effect.gen(function* () {
       const s = yield* Story.make(AppLogic, { route: liveRoute });
 
-      expect(s.model.linkUp).toBe(false);
+      // Every facet is watched from the start and has no value yet.
+      expect(s.queryInfo.map(({ name }) => name)).toEqual([
+        "app",
+        "activeDevice",
+        "config",
+        "status",
+        "snapshots",
+        "samples",
+      ]);
+      expect(AsyncResult.isInitial(runtimeLink(s.queries))).toBe(true);
+      expect(daemonState(s.queries).linkUp).toBe(false);
       expect(s.model.busy).toBeNull();
       expect(s.model.ports).toHaveLength(0);
       s.expectExact(RefreshPorts.make({ foreground: false }));
+      // A restored Model already holds the scanned ports.
+      expect(s.pending[0]?.command.skipOnRestore).toBe(true);
 
-      s.resolve(RefreshPorts, Message.PortsRescanned({ ports: [] }));
+      facetsLoading(s).resolve(RefreshPorts, Message.PortsRescanned({ ports: [] }));
     }),
   );
 
@@ -118,9 +169,9 @@ describe("@vscope/ui model", () => {
         logs: [],
       });
       const s = yield* story();
-      s.send(Message.AppChanged({ app })).send(Message.MenuToggled({ menu: "activity" }));
+      s.loaded("app", app).send(Message.MenuToggled({ menu: "activity" }));
       expect(s.model.openMenu).toBe("activity");
-      expect(s.model.app?.activity).toHaveLength(1);
+      expect(daemonState(s.queries).app?.activity).toHaveLength(1);
 
       s.send(Message.ActivityClearRequested()).expectExact(ClearActivity);
       expect(s.model.busy).toBe("clearActivity");
@@ -154,41 +205,35 @@ describe("@vscope/ui model", () => {
       expect(s.model.selectedPort).toBe("");
       expect(s.model.busy).toBeNull();
 
-      s.send(
-        Message.DeviceStatusReceived({
-          status: RuntimeControlStatus.make({ state: "running", snapshotValid: false }),
-        }),
-      );
-      expect(s.model.status?.state).toBe("running");
-      expect(s.model.linkUp).toBe(true);
+      s.loaded("status", RuntimeControlStatus.make({ state: "running", snapshotValid: false }));
+      expect(daemonState(s.queries).status?.state).toBe("running");
+      expect(daemonState(s.queries).linkUp).toBe(true);
 
-      s.send(Message.RuntimeLinkDown());
-      expect(s.model.linkUp).toBe(false);
-      expect(s.model.status?.state).toBe("running");
+      // A lost link is the facet's failure, over its last value.
+      s.loadFailed("status", linkLost);
+      expect(AsyncResult.isFailure(runtimeLink(s.queries))).toBe(true);
+      expect(daemonState(s.queries).linkUp).toBe(false);
+      expect(daemonState(s.queries).status?.state).toBe("running");
       expect(s.model.ports).toEqual([port]);
+
+      // The reopened stream delivers again.
+      s.loaded("status", RuntimeControlStatus.make({ state: "halted", snapshotValid: false }));
+      expect(daemonState(s.queries).linkUp).toBe(true);
     }),
   );
 
   it.effect("selects the last successful path and switches a connected device on selection", () =>
     Effect.gen(function* () {
-      const remembered = RuntimeAppDto.make({
-        bootedAt: "2026-07-12T00:00:00.000Z",
-        updatedAt: "2026-07-12T00:00:00.000Z",
-        status: "ready",
-        settings: { ...DEFAULT_SETTINGS, lastDevicePath: "/dev/tty.remembered" },
-        settingsRecovery: noRecovery,
-        activity: [],
-        logs: [],
-      });
+      const remembered = runtimeApp({ ...DEFAULT_SETTINGS, lastDevicePath: "/dev/tty.remembered" });
       const s = yield* story();
-      s.send(Message.AppChanged({ app: remembered }));
+      s.loaded("app", remembered);
       expect(s.model.selectedPort).toBe("/dev/tty.remembered");
 
       s.send(Message.ConnectRequested())
         .expectExact(ConnectDevice.make({ path: "/dev/tty.remembered" }))
         // The device reports itself connected before the command settles.
         .keepPending(ConnectDevice)
-        .send(Message.ActiveDeviceChanged({ device: activeDevice(true) }))
+        .loaded("activeDevice", activeDevice(true))
         .send(Message.SelectedPortChanged({ path: "/dev/tty.second" }));
       expect(s.model.selectedPort).toBe("/dev/tty.second");
       expect(s.model.busy).toBe("connect");
@@ -209,21 +254,21 @@ describe("@vscope/ui model", () => {
       // Saving a snapshot when the device drops: its command is still running.
       const disconnectWhileSaving = (s: Story.Steps<typeof AppLogic>) =>
         s
-          .send(Message.ActiveDeviceChanged({ device: activeDevice(true) }))
-          .send(
-            Message.DeviceStatusReceived({
-              status: RuntimeControlStatus.make({ state: "running", snapshotValid: false }),
-            }),
-          )
+          .loaded("activeDevice", activeDevice(true))
+          .loaded("status", RuntimeControlStatus.make({ state: "running", snapshotValid: false }))
+          .send(Message.FrameReceived({ frame: RuntimeFramePayload.make({ values: [1] }) }))
           .send(Message.SnapshotLabelChanged({ value: "capture" }))
           .send(Message.SaveSnapshotRequested())
           .expectExact(SaveSnapshot)
           .keepPending(SaveSnapshot)
-          .send(Message.ActiveDeviceChanged({ device: activeDevice(false) }));
+          .loaded("activeDevice", activeDevice(false));
 
       const s = disconnectWhileSaving(yield* story());
-      expect(s.model.activeDevice?.connected).toBe(false);
-      expect(s.model.status).toBeNull();
+      expect(daemonState(s.queries).activeDevice?.connected).toBe(false);
+      // The status facet still holds the last run state; nothing reads it
+      // while the device is disconnected.
+      expect(deviceState(daemonState(s.queries))).toBeNull();
+      expect(s.model.frame).toBeNull();
       s.expectExact(SaveSnapshot, RefreshPorts.make({ foreground: false }));
 
       s.resolve(RefreshPorts, Message.PortsRescanned({ ports: [] }));
@@ -257,9 +302,7 @@ describe("@vscope/ui model", () => {
         ],
       });
       const s = yield* story();
-      s.send(Message.TimingTotalChanged({ value: "edited" })).send(
-        Message.DeviceConfigChanged({ config }),
-      );
+      s.send(Message.TimingTotalChanged({ value: "edited" })).loaded("config", config);
 
       expect(s.model.timingTotalSecondsDraft).toBe("2.5");
       expect(s.model.timingPreTriggerSecondsDraft).toBe("0.5");
@@ -283,8 +326,8 @@ describe("@vscope/ui model", () => {
         ],
       });
       const s = yield* story();
-      s.send(Message.ActiveDeviceChanged({ device: activeDevice(true) }))
-        .send(Message.DeviceConfigChanged({ config }))
+      s.loaded("activeDevice", activeDevice(true))
+        .loaded("config", config)
         .send(Message.ChannelMapChanged({ channel: 1, value: "2" }))
         .send(Message.SetChannelMapRequested());
 
@@ -306,10 +349,9 @@ describe("@vscope/ui model", () => {
         ],
       });
       const s = yield* story();
-      s.send(Message.ActiveDeviceChanged({ device: activeDevice(true) })).send(
-        Message.DeviceConfigChanged({ config }),
-      );
+      s.loaded("activeDevice", activeDevice(true)).loaded("config", config);
       const configured = s.model;
+      const configuredFacets: Facets = { activeDevice: activeDevice(true), config };
 
       s.send(Message.RtValueChanged({ index: 1, value: "2.50" })).send(
         Message.RtValueCommitted({ index: 1, value: "2.50" }),
@@ -319,17 +361,17 @@ describe("@vscope/ui model", () => {
       s.expectExact(WriteRtValue.make({ index: 1, value: 2.5 }));
       s.resolve(WriteRtValue, Message.RtWriteSettled());
 
-      const unchanged = yield* story(configured);
+      const unchanged = yield* story(configured, configuredFacets);
       unchanged.send(Message.RtValueCommitted({ index: 0, value: "1" }));
       expect(unchanged.model.rtValueDrafts).toEqual(["1", "2"]);
       unchanged.expectNone();
 
-      const blank = yield* story(configured);
+      const blank = yield* story(configured, configuredFacets);
       blank.send(Message.RtValueCommitted({ index: 0, value: "  " }));
       expect(blank.model.rtValueDrafts).toEqual(["1", "2"]);
       blank.expectNone();
 
-      const invalid = yield* story(configured);
+      const invalid = yield* story(configured, configuredFacets);
       invalid.send(Message.RtValueCommitted({ index: 0, value: "abc" }));
       expect(invalid.model.error).toBe("RT 1 must be a number.");
       invalid.expectNone();
@@ -357,10 +399,10 @@ describe("@vscope/ui model", () => {
         ],
       });
       const s = yield* story();
-      s.send(Message.ActiveDeviceChanged({ device: activeDevice(true) }))
-        .send(Message.DeviceConfigChanged({ config }))
+      s.loaded("activeDevice", activeDevice(true))
+        .loaded("config", config)
         .send(Message.RtValueChanged({ index: 1, value: "9" }))
-        .send(Message.DeviceConfigChanged({ config: echo }));
+        .loaded("config", echo);
 
       expect(s.model.rtValueDrafts).toEqual(["5", "9"]);
     }),
@@ -369,11 +411,13 @@ describe("@vscope/ui model", () => {
   it.effect("retains the latest throttled live frame for channel readouts", () =>
     Effect.gen(function* () {
       const frame = RuntimeFramePayload.make({ values: [1.25, -0.5] });
-      const s = yield* story();
-      s.send(Message.FrameReceived({ frame }));
+      // A frame says nothing about the facets: the link stays as they left it.
+      const s = facetsLoading(yield* Story.make(AppLogic, { route: liveRoute }))
+        .resolve(RefreshPorts, Message.PortsRescanned({ ports: [] }))
+        .send(Message.FrameReceived({ frame }));
 
       expect(s.model.frame).toEqual(frame);
-      expect(s.model.linkUp).toBe(false);
+      expect(daemonState(s.queries).linkUp).toBe(false);
       s.expectNone();
     }),
   );
@@ -397,17 +441,8 @@ describe("@vscope/ui model", () => {
 
   it.effect("validates and applies the complete settings draft through one RPC command", () =>
     Effect.gen(function* () {
-      const app = RuntimeAppDto.make({
-        bootedAt: "2026-07-12T00:00:00.000Z",
-        updatedAt: "2026-07-12T00:00:00.000Z",
-        status: "ready",
-        settings: DEFAULT_SETTINGS,
-        settingsRecovery: noRecovery,
-        activity: [],
-        logs: [],
-      });
       const s = yield* story();
-      s.send(Message.AppChanged({ app })).send(Message.MenuToggled({ menu: "settings" }));
+      s.loaded("app", runtimeApp()).send(Message.MenuToggled({ menu: "settings" }));
       expect(s.model.settingsDraft.port).toBe("5174");
 
       s.send(Message.SettingsThemeChanged({ theme: "dark" })).send(
@@ -431,27 +466,20 @@ describe("@vscope/ui model", () => {
 
   it.effect("resolves system theme changes while explicit preferences stay fixed", () =>
     Effect.gen(function* () {
-      const app = RuntimeAppDto.make({
-        bootedAt: "2026-07-12T00:00:00.000Z",
-        updatedAt: "2026-07-12T00:00:00.000Z",
-        status: "ready",
-        settings: { ...DEFAULT_SETTINGS, theme: "light" },
-        settingsRecovery: noRecovery,
-        activity: [],
-        logs: [],
-      });
+      const app = runtimeApp({ ...DEFAULT_SETTINGS, theme: "light" });
       const s = yield* story();
-      expect(resolvedTheme(s.model)).toBe("light");
+      const theme = () => resolvedTheme(s.model, daemonState(s.queries).app);
+      expect(theme()).toBe("light");
 
       s.send(Message.SystemThemeChanged({ dark: true }));
-      expect(resolvedTheme(s.model)).toBe("dark");
+      expect(theme()).toBe("dark");
 
-      s.send(Message.AppChanged({ app }));
-      expect(resolvedTheme(s.model)).toBe("light");
+      s.loaded("app", app);
+      expect(theme()).toBe("light");
     }),
   );
 
-  it.effect("starts sample downloads when the viewer route and records are both known", () =>
+  it.effect("loads samples for every id the viewer route names, and keeps loaded records", () =>
     Effect.gen(function* () {
       const viewerRoute = Option.getOrThrow(AppRoute.parse("/snapshots?ids=snap-1,snap-2"));
       expect(viewerRoute._tag).toBe("Snapshots");
@@ -478,29 +506,56 @@ describe("@vscope/ui model", () => {
         createdAt: Timestamp.make("2026-07-12T00:00:00.000Z"),
         updatedAt: Timestamp.make("2026-07-12T00:00:00.000Z"),
       });
+      const samples = {
+        channels: [[{ time: 0, value: 1 }], [{ time: 0, value: 2 }]],
+        durationSeconds: 0.004,
+      };
+      const viewed = (s: Story.Steps<typeof AppLogic>) =>
+        viewerSnapshots(s.model.route, daemonState(s.queries).snapshots, s.queries.samples);
+
       const s = yield* Story.make(AppLogic, { route: viewerRoute });
       expect(s.model.route._tag).toBe("Snapshots");
+      // One samples entry per routed id. Each download waits for the index to
+      // know its record, so neither starts from here.
+      expect(s.queryInfo.find(({ name }) => name === "samples")?.args).toEqual([
+        { id: "snap-1" },
+        { id: "snap-2" },
+      ]);
+      facetsLoading(s).keepPending("samples");
       s.resolve(RefreshPorts, Message.PortsRescanned({ ports: [] }));
 
-      s.send(Message.SnapshotsChanged({ snapshots: [snapshot] }));
-      s.expectExact(
-        LoadSnapshotSamples.make({ id: "snap-1", durationSeconds: 0.004, sampleRateHz: 1000 }),
+      s.loaded("snapshots", [snapshot]);
+      s.expectNone();
+      expect(viewed(s).map(({ record }) => record)).toEqual([snapshot, null]);
+      expect(AsyncResult.isInitial(s.queries.samples[0]?.result ?? AsyncResult.success(0))).toBe(
+        true,
       );
-      expect(s.model.snapshotLoads["snap-1"]?.status).toBe("loading");
-      expect(s.model.snapshotLoads["snap-2"]).toBeUndefined();
 
-      s.resolve(LoadSnapshotSamples, Message.SnapshotSamplesLoaded({ id: "snap-1" }));
-      expect(s.model.snapshotLoads["snap-1"]?.status).toBe("loaded");
+      s.loaded("samples", { id: "snap-1" }, { record: snapshot, samples }).loadFailed(
+        "samples",
+        { id: "snap-2" },
+        new SnapshotUnknown({ id: "snap-2" }),
+      );
+      expect(AsyncResult.isSuccess(viewed(s)[0]?.samples ?? AsyncResult.initial())).toBe(true);
       const loaded = s.model;
 
-      s.send(Message.SnapshotsChanged({ snapshots: [snapshot] }));
+      // Another index value starts nothing: the loaded entry is cached.
+      s.loaded("snapshots", [snapshot]);
       s.expectNone();
-      expect(s.model.snapshotLoads["snap-1"]?.status).toBe("loaded");
 
-      const deleted = yield* story(loaded);
-      deleted.send(Message.SnapshotsChanged({ snapshots: [] }));
-      expect(deleted.model.snapshots).toEqual([snapshot]);
-      deleted.expectNone();
+      // The live index deletes the capture: the viewer keeps the record its
+      // samples were loaded with.
+      s.loaded("snapshots", []);
+      expect(viewed(s)[0]?.record).toEqual(snapshot);
+      s.expectNone();
+
+      // A fresh tab never loaded it, so the id has no record.
+      const fresh = yield* story(loaded, {
+        snapshots: [],
+        samples: [{ args: { id: "snap-1" }, error: new SnapshotUnknown({ id: "snap-1" }) }],
+      });
+      fresh.loadFailed("samples", { id: "snap-2" }, new SnapshotUnknown({ id: "snap-2" }));
+      expect(viewed(fresh).map(({ record }) => record)).toEqual([null, null]);
     }),
   );
 
@@ -530,9 +585,7 @@ describe("@vscope/ui model", () => {
         variables: ["voltage", "temperature"],
       });
       const s = yield* story();
-      s.send(
-        Message.SnapshotsChanged({ snapshots: [first, compatible, wrongTiming, wrongChannels] }),
-      )
+      s.loaded("snapshots", [first, compatible, wrongTiming, wrongChannels])
         .send(Message.SnapshotCompareToggled({ id: first.id }))
         .send(Message.SnapshotCompareToggled({ id: compatible.id }));
       const selectedPair = s.model.compareSelection;
@@ -564,6 +617,69 @@ describe("@vscope/ui model", () => {
       expect(favoriting.model.busy).toBe("favoriteSnapshot");
       favoriting.expectExact(SetSnapshotFavorite.make({ id, favorite: true }));
       favoriting.resolve(SetSnapshotFavorite, Message.CommandSettled());
+    }),
+  );
+
+  it.effect("drops a comparison pick or pending deletion the index no longer holds", () =>
+    Effect.gen(function* () {
+      const first = comparisonSnapshot("first");
+      const second = comparisonSnapshot("second");
+      const s = yield* story(undefined, { snapshots: [first, second] });
+      s.send(Message.SnapshotCompareToggled({ id: first.id }))
+        .send(Message.SnapshotCompareToggled({ id: second.id }))
+        .send(Message.SnapshotDeleteToggled({ id: second.id }));
+
+      s.loaded("snapshots", [first]);
+      expect(s.model.compareSelection).toEqual([first.id]);
+      expect(s.model.snapshotDeleteCandidate).toBeNull();
+
+      // A lost link isn't a deletion: the picks stay.
+      s.send(Message.SnapshotCompareToggled({ id: first.id }))
+        .send(Message.SnapshotCompareToggled({ id: first.id }))
+        .loadFailed("snapshots", linkLost);
+      expect(s.model.compareSelection).toEqual([first.id]);
+    }),
+  );
+
+  it.effect("restores without in-flight state, open menus or the stale frame", () =>
+    Effect.gen(function* () {
+      const snapshot = comparisonSnapshot("first");
+      const id = snapshot.id;
+      const s = yield* story(undefined, { snapshots: [snapshot] });
+      s.loaded("activeDevice", activeDevice(true))
+        .send(Message.FrameReceived({ frame: RuntimeFramePayload.make({ values: [1] }) }))
+        .send(Message.SnapshotCompareToggled({ id }))
+        .send(Message.TimingTotalChanged({ value: "4" }))
+        .send(Message.SnapshotDeleteToggled({ id }))
+        .send(Message.SettingsThemeChanged({ theme: "dark" }))
+        .send(Message.MenuToggled({ menu: "settings" }))
+        .send(Message.SettingsApplyRequested())
+        .expectExact(PatchSettings);
+      const saving = { ...s.model, openMenu: "snapshots" as const, error: "timed out" };
+      expect(saving.busy).toBe("saveSettings");
+
+      const restored = restoreModel(saving);
+      // The PatchSettings run isn't replayed, so nothing may wait on it.
+      expect(restored.busy).toBeNull();
+      expect(restored.error).toBeNull();
+      expect(restored.openMenu).toBeNull();
+      expect(restored.snapshotDeleteCandidate).toBeNull();
+      expect(restored.frame).toBeNull();
+      // What the user chose or typed comes back.
+      expect(restored).toEqual({
+        ...saving,
+        busy: null,
+        error: null,
+        openMenu: null,
+        snapshotDeleteCandidate: null,
+        frame: null,
+      });
+      expect(restored.compareSelection).toEqual([id]);
+      expect(restored.timingTotalSecondsDraft).toBe("4");
+      expect(restored.deviceConnected).toBe(true);
+      expect(AppLogic.definition.restore).toBe(restoreModel);
+
+      s.resolve(PatchSettings, Message.CommandSettled());
     }),
   );
 });

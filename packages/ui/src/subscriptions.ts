@@ -1,11 +1,22 @@
-import { Cause, Effect, Schedule, Stream } from "effect";
-import { Router, Subscription } from "effect/ui";
+import { Effect, Schedule, Stream } from "effect";
+import { AsyncResult } from "effect/reactivity";
+import { type Component, Router, Subscription } from "effect/ui";
 import { HtmlSubscription } from "effect/ui/html";
 
-import { RuntimeClient, type RuntimeRpc } from "./client.ts";
-import { Message, resolvedTheme, type Model } from "./model.ts";
+import { RuntimeClient } from "./client.ts";
+import {
+  Message,
+  daemonState,
+  resolvedTheme,
+  runtimeLink,
+  viewerSnapshots,
+  type AppQueries,
+  type Daemon,
+  type Model,
+} from "./model.ts";
 import { ingestLiveFrame, resetLivePlot, setLivePlotTheme } from "./liveplot.ts";
-import { AppRoute, routeSnapshotIds } from "./route.ts";
+import { reopenFacets, type SnapshotSamples } from "./queries.ts";
+import { AppRoute } from "./route.ts";
 import {
   configureSnapshotPlots,
   partitionByCompatibility,
@@ -21,12 +32,10 @@ interface FrameDependencies {
   readonly windowSeconds: number;
 }
 
-const linkLost = "Runtime facet stream ended";
-
-const frameDependencies = (model: Model): FrameDependencies => {
-  const active = model.activeDevice;
-  const channelCount = active?.info?.channelCount ?? model.config?.channelMap.length ?? 0;
-  const channelMap = model.config?.channelMap ?? [];
+const frameDependencies = (daemon: Daemon): FrameDependencies => {
+  const active = daemon.activeDevice;
+  const channelCount = active?.info?.channelCount ?? daemon.config?.channelMap.length ?? 0;
+  const channelMap = daemon.config?.channelMap ?? [];
   const variables = active?.variables ?? [];
   return {
     devicePath: active?.connected === true ? active.path : null,
@@ -35,51 +44,32 @@ const frameDependencies = (model: Model): FrameDependencies => {
       return variable === undefined ? `CH${channel}` : (variables[variable] ?? `CH${channel}`);
     }),
     mapping: Array.from({ length: channelCount }, (_, channel) => channelMap[channel] ?? -1),
-    windowSeconds: model.app?.settings.liveView.bufferDurationSeconds ?? 30,
+    windowSeconds: daemon.app?.settings.liveView.bufferDurationSeconds ?? 30,
   };
 };
 
-const snapshotViewEntries = (model: Model): ReadonlyArray<SnapshotViewEntry> => {
-  if (model.route._tag !== "Snapshots") return [];
+const snapshotViewEntries = (
+  model: Model,
+  daemon: Daemon,
+  samples: Component.KeyedResults<typeof SnapshotSamples>,
+): ReadonlyArray<SnapshotViewEntry> => {
+  const viewed = viewerSnapshots(model.route, daemon.snapshots, samples);
+  const records = viewed.flatMap(({ record }) => (record ? [record] : []));
 
-  const records = routeSnapshotIds(model.route).flatMap((id) => {
-    const record = model.snapshots.find((snapshot) => snapshot.id === id);
-    return record ? [record] : [];
+  return partitionByCompatibility(records).compatible.map((record) => {
+    const result = viewed.find((entry) => entry.id === record.id)?.samples;
+    return {
+      id: record.id,
+      label: record.label,
+      durationSeconds: record.totalDurationSeconds,
+      triggerTimeSeconds: record.preTriggerSeconds,
+      sampleRateHz: record.sampleRateHz,
+      channelCount: record.sample.channelCount,
+      channelLabels: snapshotChannelLabels(record),
+      samples: result && AsyncResult.isSuccess(result) ? result.value.samples : null,
+    };
   });
-
-  return partitionByCompatibility(records).compatible.map((record) => ({
-    id: record.id,
-    label: record.label,
-    durationSeconds: record.totalDurationSeconds,
-    triggerTimeSeconds: record.preTriggerSeconds,
-    sampleRateHz: record.sampleRateHz,
-    channelCount: record.sample.channelCount,
-    channelLabels: snapshotChannelLabels(record),
-  }));
 };
-
-const liveFacet = <A, E>(
-  open: (rpc: RuntimeRpc) => Stream.Stream<A, E, never>,
-  toMessage: (value: A) => Message,
-): Stream.Stream<Message, never, RuntimeClient> =>
-  Stream.unwrap(RuntimeClient.pipe(Effect.map(open))).pipe(
-    Stream.map(toMessage),
-    // A live facet should never complete while the daemon is reachable.
-    (stream) => Stream.concat(stream, Stream.fail(linkLost)),
-    // Defects must reach the reconnect path too, or a facet dies silently and
-    // the UI keeps rendering stale device state. Interruption is teardown
-    // (a subscription key changing, unmount) and has to pass through.
-    Stream.catchCause((cause) =>
-      Cause.hasInterrupts(cause)
-        ? Stream.failCause(cause)
-        : Stream.concat(Stream.make(Message.RuntimeLinkDown()), Stream.fail(linkLost)),
-    ),
-    // SubscriptionRefs replay their current value when this reopens.
-    Stream.retry(Schedule.spaced("1 second")),
-    // Unreachable at runtime: the retry schedule never gives up. Kept because
-    // it is what discharges the error channel to `never`.
-    Stream.catch(() => Stream.empty),
-  );
 
 const frames = ({
   devicePath,
@@ -116,18 +106,30 @@ const frames = ({
         Stream.catch(() => Stream.empty),
       );
 
+// A view entry's key leaves out the decoded samples, which never change once
+// loaded: only whether each has arrived.
+const snapshotViewKey = (entries: ReadonlyArray<SnapshotViewEntry>): string =>
+  JSON.stringify(entries.map(({ samples, ...entry }) => ({ ...entry, loaded: samples !== null })));
+
 // Subscriptions whose dependencies are structured are keyed by their JSON, so
 // a key changes exactly when the dependencies do; the stream is then rebuilt
 // from the dependencies that key was made from.
-export const subscriptions = ({ model }: { readonly model: Model }) => {
-  const frameDeps = frameDependencies(model);
-  const snapshotEntries = snapshotViewEntries(model);
+export const subscriptions = ({
+  model,
+  queries,
+}: {
+  readonly model: Model;
+  readonly queries: AppQueries;
+}) => {
+  const daemon = daemonState(queries);
+  const frameDeps = frameDependencies(daemon);
+  const snapshotEntries = snapshotViewEntries(model, daemon, queries.samples);
   return [
     Router.subscription(AppRoute, model.route, (route) => Message.RouteChanged({ route })),
     HtmlSubscription.onMediaQuery("(prefers-color-scheme: dark)", (dark) =>
       Message.SystemThemeChanged({ dark }),
     ),
-    Subscription.make("plotTheme", resolvedTheme(model), (theme) =>
+    Subscription.make("plotTheme", resolvedTheme(model, daemon.app), (theme) =>
       Stream.fromEffect(
         Effect.sync(() => {
           setLivePlotTheme(theme);
@@ -135,44 +137,13 @@ export const subscriptions = ({ model }: { readonly model: Model }) => {
         }),
       ).pipe(Stream.drain),
     ),
-    Subscription.make(
-      "app",
-      liveFacet(
-        (rpc) => rpc["runtime.app"](),
-        (app) => Message.AppChanged({ app }),
-      ),
-    ),
-    Subscription.make(
-      "activeDevice",
-      liveFacet(
-        (rpc) => rpc["device.active"](),
-        (device) => Message.ActiveDeviceChanged({ device }),
-      ),
-    ),
-    Subscription.make(
-      "deviceConfig",
-      liveFacet(
-        (rpc) => rpc["device.config"](),
-        (config) => Message.DeviceConfigChanged({ config }),
-      ),
-    ),
-    Subscription.make(
-      "deviceStatus",
-      liveFacet(
-        (rpc) => rpc["device.status"](),
-        (status) => Message.DeviceStatusReceived({ status }),
-      ),
-    ),
-    Subscription.make(
-      "snapshots",
-      liveFacet(
-        (rpc) => rpc["snapshots.index"](),
-        (snapshots) => Message.SnapshotsChanged({ snapshots }),
-      ),
-    ),
-    // Pushes the viewer layout into the snapshotplot store whenever the route
-    // or the matching records change; the canvases render from that store.
-    Subscription.make("snapshotView", JSON.stringify(snapshotEntries), () =>
+    // While a facet has lost the link, ask for it again every second.
+    AsyncResult.isFailure(runtimeLink(queries)) &&
+      Subscription.make("reconnect", Stream.fromEffectDrain(reopenFacets)),
+    // Pushes the viewer layout into the snapshotplot store whenever the route,
+    // the matching records or their loaded samples change; the canvases
+    // render from that store.
+    Subscription.make("snapshotView", snapshotViewKey(snapshotEntries), () =>
       Stream.fromEffect(Effect.sync(() => configureSnapshotPlots(snapshotEntries))).pipe(
         Stream.drain,
       ),

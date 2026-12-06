@@ -11,9 +11,21 @@ import { Effect, Option, Schema } from "effect";
 
 import { channelColor } from "./liveplot.ts";
 
-// Snapshot sample data and the shared viewport live outside the UI model,
-// mirroring liveplot.ts: the model tracks load status and route only, while
-// the canvases and their pan/zoom interactions render from this store.
+// The canvases and their shared pan/zoom viewport live outside the UI model,
+// mirroring liveplot.ts. Decoded samples are a query result; the viewer's
+// subscription pushes the plotted entries, samples included, into this store.
+
+// Decoded samples: one point series per channel. Mutable arrays because the
+// plot engine takes `LivePoint[]`; nothing here writes to them after decoding.
+export const LoadedSamples = Schema.Struct({
+  channels: Schema.mutable(
+    Schema.Array(
+      Schema.mutable(Schema.Array(Schema.Struct({ time: Schema.Number, value: Schema.Number }))),
+    ),
+  ),
+  durationSeconds: Schema.Number,
+});
+export type LoadedSamples = Schema.Schema.Type<typeof LoadedSamples>;
 
 export interface SnapshotViewEntry {
   readonly id: string;
@@ -23,14 +35,10 @@ export interface SnapshotViewEntry {
   readonly sampleRateHz: number | null;
   readonly channelCount: number;
   readonly channelLabels: ReadonlyArray<string>;
+  // `null` while the samples load (or failed to).
+  readonly samples: LoadedSamples | null;
 }
 
-interface LoadedSamples {
-  readonly channels: ReadonlyArray<Array<LivePoint>>;
-  readonly durationSeconds: number;
-}
-
-const samplesById = new Map<string, LoadedSamples>();
 const plots = new Map<number, LivePlotEngine>();
 let viewEntries: ReadonlyArray<SnapshotViewEntry> = [];
 let viewKey = "";
@@ -52,7 +60,7 @@ const currentDomain = (): TimeDomain => viewport ?? fullDomain();
 
 const seriesFor = (channel: number): Array<LiveSeries> =>
   viewEntries.flatMap((entry, index) => {
-    const points = samplesById.get(entry.id)?.channels[channel];
+    const points = entry.samples?.channels[channel];
     if (!points || points.length === 0) return [];
     return [
       {
@@ -91,7 +99,7 @@ const configFor = (channel: number) => {
     series: seriesFor(channel),
     windowSecs: domain.end - domain.start,
     paused: true,
-    loading: viewEntries.some((entry) => !samplesById.has(entry.id)),
+    loading: viewEntries.some((entry) => entry.samples === null),
     emptyText: viewEntries.length === 0 ? "No snapshots selected" : "No data for this channel",
     theme,
     scrubEnabled: true,
@@ -171,7 +179,7 @@ export const loadSnapshotSamples = Effect.fn("SnapshotSamples.load")(function* (
   readonly durationSeconds: number;
   readonly sampleRateHz: number | null;
 }) {
-  yield* Effect.tryPromise({
+  return yield* Effect.tryPromise({
     try: async (signal) => {
       const response = await fetch(
         `${RuntimeEndpoint.snapshots}/${encodeURIComponent(input.id)}/samples`,
@@ -189,11 +197,13 @@ export const loadSnapshotSamples = Effect.fn("SnapshotSamples.load")(function* (
           `Expected ${expected} sample bytes, received ${buffer.byteLength}.`,
         );
       }
-      samplesById.set(
-        input.id,
-        decodeSamples(buffer, channelCount, sampleCount, input.durationSeconds, input.sampleRateHz),
+      return decodeSamples(
+        buffer,
+        channelCount,
+        sampleCount,
+        input.durationSeconds,
+        input.sampleRateHz,
       );
-      render();
     },
     catch: (cause) =>
       cause instanceof SnapshotSamplesError

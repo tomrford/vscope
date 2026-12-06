@@ -21,9 +21,20 @@ Run `check` before handoff.
 - `packages/` contains the runtime, UI, and supporting workspace packages.
 - `reference/vscope.c` and `reference/vscope.h` define the firmware protocol.
 
+## Learning more about Effect
+
+This repository uses the Effect Typescript library.
+
+Before writing any Effect code, first read `node_modules/effect/AGENTS.md`
+**completely**, and follow the links in the file when required.
+
+If you need to learn more about particular Effect apis and concepts that the
+guide doesn't cover, search through the source code in `node_modules/effect/src`.
+
+Keep TypeScript strict: no `any`, `as` casts, non-null assertions, `@ts-ignore`/`@ts-expect-error` or `namespace`. Decode values from external boundaries with Schema instead of asserting their types.
+
 ## Reference sources
 
 Clone upstream sources into `.repos/` (gitignored) only when needed.
 
-- Effect: https://github.com/Effect-TS/effect at the tag matching `effect` in `package.json`; see `.agents/skills/effect-ts`.
 - liveline: https://github.com/benjitaylor/liveline, origin of `packages/liveplot` (snapshot in `THIRD_PARTY_NOTICES.md`).

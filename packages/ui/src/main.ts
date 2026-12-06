@@ -3,11 +3,11 @@ import {
   Theme,
   TriggerMode,
   type PersistentId,
-  type RuntimeDeviceState,
   type RuntimePortInfo,
   type SnapshotRecord,
 } from "@vscope/shared";
-import { Effect, Layer, Match, Schema, type Scope } from "effect";
+import { Effect, Layer, Match, Option, Schema, type Scope } from "effect";
+import { AsyncResult } from "effect/reactivity";
 import { Component, Mount, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 
@@ -16,21 +16,22 @@ import {
   AppLogic,
   CommandsLive,
   Message,
+  daemonState,
+  deviceState,
   resolvedTheme,
+  runtimeLink,
+  viewerSnapshots,
+  type AppQueries,
+  type Daemon,
   type MenuId,
   type Model,
+  type RuntimeLink,
   type SettingsTextField,
+  type ViewerSnapshot,
 } from "./model.ts";
 import { acquireLivePlot, channelColor, releaseLivePlot } from "./liveplot.ts";
-import {
-  AppRoute,
-  liveHref,
-  notFoundPath,
-  routeSnapshotIds,
-  snapshotsHref,
-  type NotFoundRoute,
-  type SnapshotsRoute,
-} from "./route.ts";
+import { QueriesLive, type RuntimeLinkLost } from "./queries.ts";
+import { AppRoute, liveHref, notFoundPath, snapshotsHref, type NotFoundRoute } from "./route.ts";
 import {
   acquireSnapshotPlot,
   partitionByCompatibility,
@@ -43,6 +44,9 @@ import { subscriptions } from "./subscriptions.ts";
 import { darkColors, darkShadows } from "./theme.stylex.ts";
 
 type H = Html.H<Message>;
+// What the view draws from: the Model, the daemon state read from the facet
+// queries, and the link those queries report.
+type ViewState = Model & Daemon & { readonly link: RuntimeLink };
 // A plot mount's body holds its engine in the element's Scope, which the
 // runtime provides.
 type Content = View.Content<Message, Scope.Scope>;
@@ -64,7 +68,7 @@ const AttachLivePlot = Mount.make(
     ),
 );
 
-const AttachSnapshotPlot = Mount.make(
+export const AttachSnapshotPlot = Mount.make(
   "AttachSnapshotPlot",
   { args: { channel: Schema.Int } },
   (canvas: HTMLCanvasElement, { channel }) =>
@@ -73,26 +77,25 @@ const AttachSnapshotPlot = Mount.make(
     ),
 );
 
-const isConnected = (model: Model): boolean =>
+const isConnected = (model: ViewState): boolean =>
   model.linkUp && model.activeDevice?.connected === true;
-const isBusy = (model: Model): boolean => model.busy !== null;
-const deviceState = (model: Model): RuntimeDeviceState | null => model.status?.state ?? null;
-const canRun = (model: Model): boolean =>
+const isBusy = (model: ViewState): boolean => model.busy !== null;
+const canRun = (model: ViewState): boolean =>
   isConnected(model) && deviceState(model) === "halted" && !isBusy(model);
-const canStop = (model: Model): boolean => {
+const canStop = (model: ViewState): boolean => {
   const state = deviceState(model);
   return isConnected(model) && (state === "running" || state === "acquiring") && !isBusy(model);
 };
-const canTrigger = (model: Model): boolean =>
+const canTrigger = (model: ViewState): boolean =>
   isConnected(model) && deviceState(model) === "running" && !isBusy(model);
-const canConfigure = (model: Model): boolean =>
+const canConfigure = (model: ViewState): boolean =>
   isConnected(model) && deviceState(model) === "halted" && !isBusy(model);
-const canConfigureTrigger = (model: Model): boolean => {
+const canConfigureTrigger = (model: ViewState): boolean => {
   const state = deviceState(model);
   return isConnected(model) && (state === "halted" || state === "running") && !isBusy(model);
 };
-const canWriteRt = (model: Model): boolean => isConnected(model) && !isBusy(model);
-const canSnapshot = (model: Model): boolean =>
+const canWriteRt = (model: ViewState): boolean => isConnected(model) && !isBusy(model);
+const canSnapshot = (model: ViewState): boolean =>
   isConnected(model) && model.status?.snapshotValid === true && !isBusy(model);
 
 // Fixed widths keep the dock from reflowing as device-derived labels change.
@@ -154,7 +157,7 @@ const viewField = (
       .attr("placeholder", options.placeholder ?? ""),
   );
 
-const viewHeader = (model: Model, h: H): Content =>
+const viewHeader = (model: ViewState, h: H): Content =>
   sx(h.header, appStyles.header).children(
     viewLiveBrand(model, h),
     sx(h.div, appStyles.spacer),
@@ -165,7 +168,7 @@ const viewHeader = (model: Model, h: H): Content =>
     }),
   );
 
-const viewConnection = (model: Model, h: H): Content => {
+const viewConnection = (model: ViewState, h: H): Content => {
   const active = model.activeDevice;
   const selectedPort = model.ports.find((port) => port.path === model.selectedPort);
   const selectedIsActive = active?.path === model.selectedPort;
@@ -206,7 +209,7 @@ const viewConnection = (model: Model, h: H): Content => {
   );
 };
 
-const viewPortsPopover = (model: Model, h: H): Content =>
+const viewPortsPopover = (model: ViewState, h: H): Content =>
   sx(h.div, appStyles.portsPopover).children(
     sx(h.div, appStyles.popoverHeader).children(
       sx(h.span, appStyles.cardTitle).children("Available ports"),
@@ -237,7 +240,7 @@ const viewPortsPopover = (model: Model, h: H): Content =>
     ),
   );
 
-const viewPortRow = (model: Model, port: RuntimePortInfo, h: H): Content => {
+const viewPortRow = (model: ViewState, port: RuntimePortInfo, h: H): Content => {
   const selected = model.selectedPort === port.path;
   return sx(
     h.tr.key(port.path),
@@ -267,12 +270,23 @@ const usbId = (port: RuntimePortInfo): string =>
 
 type Tone = "run" | "acquire" | "halt" | "fault" | "idle";
 
-const stateDescriptor = (model: Model): { readonly label: string; readonly tone: Tone } => {
-  if (!model.linkUp || !isConnected(model)) return { label: "Disconnected", tone: "idle" };
+type Descriptor = { readonly label: string; readonly tone: Tone };
+
+// A lost link is the facet queries' failure; the device state below it is
+// stale until they deliver again.
+const stateDescriptor = (model: ViewState): Descriptor =>
+  AsyncResult.match(model.link, {
+    onInitial: (): Descriptor => ({ label: "Disconnected", tone: "idle" }),
+    onFailure: (): Descriptor => ({ label: "Runtime link lost", tone: "fault" }),
+    onSuccess: () => deviceDescriptor(model),
+  });
+
+const deviceDescriptor = (model: ViewState): Descriptor => {
+  if (!isConnected(model)) return { label: "Disconnected", tone: "idle" };
   const state = deviceState(model);
   if (state === null) return { label: "Connecting", tone: "idle" };
   return Match.value(state).pipe(
-    Match.withReturnType<{ readonly label: string; readonly tone: Tone }>(),
+    Match.withReturnType<Descriptor>(),
     Match.when("running", () => ({ label: "Running", tone: "run" })),
     Match.when("acquiring", () => ({ label: "Acquiring", tone: "acquire" })),
     Match.when("halted", () => ({ label: "Halted", tone: "halt" })),
@@ -292,7 +306,7 @@ const toneStyle = (tone: Tone) =>
           ? appStyles.stateHalt
           : appStyles.stateIdle;
 
-const viewScreen = (model: Model, h: H): Content => {
+const viewScreen = (model: ViewState, h: H): Content => {
   const channelMap = model.config?.channelMap ?? [];
   const variables = model.activeDevice?.variables ?? [];
   const channelCount = Math.max(channelMap.length, model.activeDevice?.info?.channelCount ?? 0);
@@ -323,7 +337,7 @@ const viewScreen = (model: Model, h: H): Content => {
   );
 };
 
-const viewActivityPopover = (model: Model, h: H): Content => {
+const viewActivityPopover = (model: ViewState, h: H): Content => {
   const activity = model.app?.activity ?? [];
   return sx(
     h.div.attr("role", "dialog").attr("aria-label", "Runtime activity"),
@@ -364,7 +378,7 @@ const viewActivityPopover = (model: Model, h: H): Content => {
   );
 };
 
-const viewActivityMenuButton = (model: Model, h: H): Content => {
+const viewActivityMenuButton = (model: ViewState, h: H): Content => {
   const activity = model.app?.activity ?? [];
   const count = activity.length;
   const open = model.openMenu === "activity";
@@ -398,7 +412,7 @@ const viewActivityMenuButton = (model: Model, h: H): Content => {
   );
 };
 
-const viewRunStopButton = (model: Model, h: H): Content => {
+const viewRunStopButton = (model: ViewState, h: H): Content => {
   const state = deviceState(model);
   const stopsDevice = state === "running" || state === "acquiring";
   return stopsDevice
@@ -414,7 +428,7 @@ const viewRunStopButton = (model: Model, h: H): Content => {
       });
 };
 
-const viewDock = (model: Model, h: H): Content =>
+const viewDock = (model: ViewState, h: H): Content =>
   sx(h.div, appStyles.dock).children(
     sx(h.div, appStyles.dockGroup).children(
       viewRunStopButton(model, h),
@@ -463,11 +477,11 @@ const viewDock = (model: Model, h: H): Content =>
   );
 
 const viewMenuButton = (
-  model: Model,
+  model: ViewState,
   h: H,
   menu: MenuId,
   label: string,
-  panel: (model: Model, h: H) => Content,
+  panel: (model: ViewState, h: H) => Content,
   options: {
     readonly requiresDevice?: boolean;
     readonly disabled?: boolean;
@@ -495,7 +509,7 @@ const viewPopoverHeader = (h: H, title: string, meta: string): Content =>
     sx(h.span, appStyles.cardMeta).children(meta),
   );
 
-const viewTimingPopover = (model: Model, h: H): Content =>
+const viewTimingPopover = (model: ViewState, h: H): Content =>
   sx(h.div, appStyles.popoverPanel).children(
     viewPopoverHeader(h, "Timebase", "seconds"),
     sx(h.div, appStyles.popoverRow).children(
@@ -513,7 +527,7 @@ const viewTimingPopover = (model: Model, h: H): Content =>
     }),
   );
 
-const viewTriggerPopover = (model: Model, h: H): Content => {
+const viewTriggerPopover = (model: ViewState, h: H): Content => {
   const channelMap = model.config?.channelMap ?? [];
   const variables = model.activeDevice?.variables ?? [];
   return sx(h.div, appStyles.popoverPanel).children(
@@ -561,7 +575,7 @@ const viewTriggerPopover = (model: Model, h: H): Content => {
   );
 };
 
-const viewChannelsPopover = (model: Model, h: H): Content => {
+const viewChannelsPopover = (model: ViewState, h: H): Content => {
   const variables = model.activeDevice?.variables ?? [];
   return sx(h.div, appStyles.popoverPanel, appStyles.popoverWide).children(
     viewPopoverHeader(h, "Channel map", `${model.channelMapDraft.length} channels`),
@@ -592,7 +606,7 @@ const viewChannelsPopover = (model: Model, h: H): Content => {
   );
 };
 
-const viewRtDialog = (model: Model, h: H): Content => {
+const viewRtDialog = (model: ViewState, h: H): Content => {
   const labels = model.activeDevice?.rtLabels ?? [];
   return sx(h.section, appStyles.dialog).children(
     sx(h.div, appStyles.dialogHeader).children(
@@ -670,7 +684,7 @@ const viewSettingsSection = (h: H, title: string, content: ReadonlyArray<Content
     content,
   );
 
-const viewSettingsDialog = (model: Model, h: H): Content => {
+const viewSettingsDialog = (model: ViewState, h: H): Content => {
   const draft = model.settingsDraft;
   return sx(h.section, appStyles.dialog).children(
     sx(h.div, appStyles.dialogHeader).children(
@@ -766,7 +780,7 @@ const viewSettingsDialog = (model: Model, h: H): Content => {
   );
 };
 
-const viewSaveSnapshotPopover = (model: Model, h: H): Content => {
+const viewSaveSnapshotPopover = (model: ViewState, h: H): Content => {
   const canSubmit = model.snapshotLabelDraft.trim() !== "" && canSnapshot(model);
 
   return sx(h.div, appStyles.popoverPanel, appStyles.saveSnapshotPopover).children(
@@ -844,7 +858,7 @@ const viewBinIcon = (h: H): Content =>
     })
     .children(h.path.attr("d", "M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"));
 
-const viewDeleteButton = (model: Model, h: H, id: PersistentId, label: string): Content => {
+const viewDeleteButton = (model: ViewState, h: H, id: PersistentId, label: string): Content => {
   const confirming = model.snapshotDeleteCandidate === id;
   const actionLabel = `Delete ${label}`;
 
@@ -882,7 +896,7 @@ const viewDeleteButton = (model: Model, h: H, id: PersistentId, label: string): 
   );
 };
 
-const viewSnapshotRow = (model: Model, snapshot: SnapshotRecord, h: H): Content => {
+const viewSnapshotRow = (model: ViewState, snapshot: SnapshotRecord, h: H): Content => {
   const selected = model.compareSelection.includes(snapshot.id);
   const anchor = model.snapshots.find((entry) => entry.id === model.compareSelection[0]);
   const compatible = selected || !anchor || snapshotsCompatible(anchor, snapshot);
@@ -923,7 +937,7 @@ const viewSnapshotRow = (model: Model, snapshot: SnapshotRecord, h: H): Content 
   );
 };
 
-const viewSnapshotsDialog = (model: Model, h: H): Content =>
+const viewSnapshotsDialog = (model: ViewState, h: H): Content =>
   sx(h.section, appStyles.dialog).children(
     sx(h.div, appStyles.dialogHeader).children(
       h.div(
@@ -969,7 +983,7 @@ const viewSnapshotsDialog = (model: Model, h: H): Content =>
     ),
   );
 
-const viewLiveBrand = (model: Model, h: H): Content => {
+const viewLiveBrand = (model: ViewState, h: H): Content => {
   const descriptor = stateDescriptor(model);
   return viewBrand(h, descriptor.label, descriptor.tone);
 };
@@ -998,21 +1012,22 @@ const viewViewerHeader = (h: H, subtitle: string, meta: string): Content =>
   );
 
 const viewerIssues = (
-  model: Model,
-  ids: ReadonlyArray<string>,
+  viewed: ReadonlyArray<ViewerSnapshot>,
+  indexKnown: boolean,
   incompatible: ReadonlyArray<SnapshotRecord>,
 ): ReadonlyArray<string> => {
-  const missing =
-    model.snapshots.length === 0
-      ? []
-      : ids
-          .filter((id) => !model.snapshots.some((snapshot) => snapshot.id === id))
-          .map((id) => `Unknown snapshot id ${id}`);
-  const failed = ids.flatMap((id) => {
-    const load = model.snapshotLoads[id];
-    if (load?.status !== "failed") return [];
-    const label = model.snapshots.find((snapshot) => snapshot.id === id)?.label ?? id;
-    return [`${label}: ${load.message ?? "sample download failed"}`];
+  const missing = indexKnown
+    ? viewed.filter(({ record }) => record === null).map(({ id }) => `Unknown snapshot id ${id}`)
+    : [];
+  const failed = viewed.flatMap(({ record, samples }) => {
+    if (record === null || !AsyncResult.isFailure(samples)) return [];
+    const reason = AsyncResult.error(samples).pipe(
+      Option.flatMap((error) =>
+        error._tag === "SnapshotSamplesFailed" ? Option.some(error.reason) : Option.none(),
+      ),
+      Option.getOrElse(() => "sample download failed"),
+    );
+    return [`${record.label}: ${reason}`];
   });
   const mismatched = incompatible.map(
     (record) => `${record.label}: timing or channel labels do not match the first capture`,
@@ -1020,19 +1035,25 @@ const viewerIssues = (
   return [...missing, ...failed, ...mismatched];
 };
 
-const viewerEmptyText = (model: Model, ids: ReadonlyArray<string>): string => {
+type SnapshotIndexResult = AsyncResult.AsyncResult<ReadonlyArray<SnapshotRecord>, RuntimeLinkLost>;
+
+const viewerEmptyText = (index: SnapshotIndexResult, ids: ReadonlyArray<string>): string => {
   if (ids.length === 0) {
     return "No snapshots selected. Open one from the Snapshots dialog on the live scope.";
   }
-  return model.snapshots.length === 0 ? "Loading snapshot index…" : "Snapshot not found.";
+  return AsyncResult.match(index, {
+    onInitial: () => "Loading snapshot index…",
+    onFailure: () => "Lost the connection to the vscope runtime. Reconnecting…",
+    onSuccess: () => "Snapshot not found.",
+  });
 };
 
-const viewSnapshotViewer = (model: Model, route: SnapshotsRoute, h: H): Content => {
-  const ids = routeSnapshotIds(route);
-  const records = ids.flatMap((id) => {
-    const record = model.snapshots.find((snapshot) => snapshot.id === id);
-    return record ? [record] : [];
-  });
+const viewSnapshotViewer = (
+  h: H,
+  index: SnapshotIndexResult,
+  viewed: ReadonlyArray<ViewerSnapshot>,
+): Content => {
+  const records = viewed.flatMap(({ record }) => (record ? [record] : []));
   // A route can name captures the picker would have refused, so the viewer
   // draws only the set that shares the leading capture's axis and labels.
   const { compatible, incompatible } = partitionByCompatibility(records);
@@ -1041,14 +1062,19 @@ const viewSnapshotViewer = (model: Model, route: SnapshotsRoute, h: H): Content 
     0,
   );
   const labels = compatible[0] ? snapshotChannelLabels(compatible[0]) : [];
-  const issues = viewerIssues(model, ids, incompatible);
+  const issues = viewerIssues(viewed, Option.isSome(AsyncResult.value(index)), incompatible);
 
   return sx(h.div, appStyles.shell).children(
     viewViewerHeader(h, "snapshot viewer", compatible.map((record) => record.label).join(" · ")),
     sx(h.main, appStyles.body).children(
       sx(h.div, appStyles.screen).children(
         channelCount === 0
-          ? sx(h.div, appStyles.plotEmpty).children(viewerEmptyText(model, ids))
+          ? sx(h.div, appStyles.plotEmpty).children(
+              viewerEmptyText(
+                index,
+                viewed.map(({ id }) => id),
+              ),
+            )
           : Array.from({ length: channelCount }, (_, channel) =>
               sx(h.section.key(String(channel)), appStyles.signalRow).children(
                 sx(h.div, appStyles.plotViewport).children(
@@ -1086,7 +1112,7 @@ const viewNotFound = (route: NotFoundRoute, h: H): Content =>
     ),
   );
 
-const viewLiveContent = (model: Model, h: H): ReadonlyArray<Content | null> => [
+const viewLiveContent = (model: ViewState, h: H): ReadonlyArray<Content | null> => [
   sx(h.div, appStyles.shell).children(
     viewHeader(model, h),
     sx(h.main, appStyles.body).children(viewScreen(model, h), viewDock(model, h)),
@@ -1105,11 +1131,19 @@ const viewLiveContent = (model: Model, h: H): ReadonlyArray<Content | null> => [
     : null,
 ];
 
-const view = (h: H, model: Model): Content => {
-  const dark = resolvedTheme(model) === "dark";
+const view = (h: H, model: Model, queries: AppQueries): Content => {
+  const daemon = daemonState(queries);
+  const state: ViewState = { ...model, ...daemon, link: runtimeLink(queries) };
+  const dark = resolvedTheme(model, daemon.app) === "dark";
   const content = AppRoute.match(model.route, {
-    Live: () => viewLiveContent(model, h),
-    Snapshots: (route) => [viewSnapshotViewer(model, route, h)],
+    Live: () => viewLiveContent(state, h),
+    Snapshots: () => [
+      viewSnapshotViewer(
+        h,
+        queries.snapshots,
+        viewerSnapshots(model.route, daemon.snapshots, queries.samples),
+      ),
+    ],
     NotFound: (route) => [viewNotFound(route, h)],
   });
   return sx(
@@ -1122,21 +1156,26 @@ const view = (h: H, model: Model): Content => {
 };
 
 // The browser view over the shared logic. `AppNoDeps` still requires the
-// Commands and the RuntimeClient, so a test can provide its own.
-export const AppNoDeps = Html.component(AppLogic).make({ view, subscriptions });
+// Commands, the queries and the RuntimeClient, so a test can provide its own.
+export const AppNoDeps = Html.component(AppLogic).make({
+  view: (h, model) => view(h, model, h.queries),
+  subscriptions,
+});
 
-// One RuntimeClient for the app's lifetime, shared by every Command and live
-// facet subscription.
+// One RuntimeClient for the app's lifetime, shared by every Command and
+// facet query.
 export const App = AppNoDeps.pipe(
-  Component.provide(CommandsLive.pipe(Layer.provideMerge(RuntimeClientLive))),
+  Component.provide(
+    Layer.mergeAll(CommandsLive, QueriesLive).pipe(Layer.provideMerge(RuntimeClientLive)),
+  ),
 );
 
-const timebaseButtonLabel = (model: Model): string => {
+const timebaseButtonLabel = (model: ViewState): string => {
   const timing = model.config?.timing;
   return timing ? `${formatNumber(timing.totalDurationSeconds)} s` : "Timebase";
 };
 
-const triggerButtonLabel = (model: Model): string => {
+const triggerButtonLabel = (model: ViewState): string => {
   const trigger = model.config?.trigger;
   return trigger ? `${trigger.mode} · channel ${trigger.channel + 1}` : "Trigger settings";
 };

@@ -21,15 +21,28 @@ import {
   TriggerMode,
   errorReason,
 } from "@vscope/shared";
-import { Cause, Effect, Layer, Schema } from "effect";
+import { Cause, Effect, Layer, Option, Schema } from "effect";
+import { AsyncResult } from "effect/reactivity";
 import { Command, Component, Head, UiSchema } from "effect/ui";
 
 import { RuntimeClient, type RuntimeRpc } from "./client.ts";
+import {
+  ActiveDevice,
+  DeviceConfig,
+  DeviceStatus,
+  RuntimeApp,
+  SnapshotIndex,
+  SnapshotSamples,
+  type RuntimeLinkLost,
+  type SnapshotSampleData,
+  type SnapshotSamplesFailed,
+  type SnapshotUnknown,
+} from "./queries.ts";
 import { AppRoute, routeSnapshotIds } from "./route.ts";
-import { loadSnapshotSamples, snapshotsCompatible } from "./snapshotplot.ts";
+import { snapshotsCompatible } from "./snapshotplot.ts";
 
 // Which popover or dialog is open. Ephemeral view state, but kept in the
-// Model so open/close is explicit, testable, and survives a render.
+// Model so open/close is explicit and testable. History restore closes it.
 export const MenuId = Schema.Literals([
   "ports",
   "timing",
@@ -93,24 +106,16 @@ export const SettingsDraft = Schema.Struct({
 });
 export type SettingsDraft = Schema.Schema.Type<typeof SettingsDraft>;
 
-// Load status per snapshot id on the viewer route. The decoded samples
-// themselves live in the snapshotplot store, not the model.
-export const SnapshotLoad = Schema.Struct({
-  status: Schema.Literals(["loading", "loaded", "failed"]),
-  message: Schema.NullOr(Schema.String),
-});
-export type SnapshotLoad = Schema.Schema.Type<typeof SnapshotLoad>;
-
+// Only what the user did, and what `update` needs to remember, lives in the
+// Model. Daemon state (app, active device, config, status, snapshot index) and
+// snapshot samples live in the App's query results.
 export const Model = Schema.Struct({
   route: AppRoute,
-  app: Schema.NullOr(RuntimeAppDto),
   ports: Schema.Array(RuntimePortInfo),
-  activeDevice: Schema.NullOr(RuntimeActiveDevice),
-  config: Schema.NullOr(RuntimeDeviceConfigPayload),
-  snapshots: Schema.Array(SnapshotRecord),
-  status: Schema.NullOr(RuntimeControlStatus),
+  // Whether `update` last saw the active device connected, so a new facet
+  // value can tell a dropped connection from a device that was never up.
+  deviceConnected: Schema.Boolean,
   frame: Schema.NullOr(RuntimeFramePayload),
-  linkUp: Schema.Boolean,
   selectedPort: Schema.String,
   timingTotalSecondsDraft: Schema.String,
   timingPreTriggerSecondsDraft: Schema.String,
@@ -118,11 +123,13 @@ export const Model = Schema.Struct({
   triggerThresholdDraft: Schema.String,
   triggerModeDraft: TriggerMode,
   rtValueDrafts: Schema.Array(Schema.String),
+  // The config values the RT drafts were last seeded from: a draft that no
+  // longer matches its seed is an edit in progress.
+  rtValueSeeds: Schema.Array(Schema.String),
   channelMapDraft: Schema.Array(Schema.String),
   snapshotLabelDraft: Schema.String,
   compareSelection: Schema.Array(Schema.String),
   snapshotDeleteCandidate: Schema.NullOr(PersistentId),
-  snapshotLoads: Schema.Record(Schema.String, SnapshotLoad),
   systemDark: Schema.Boolean,
   settingsDraft: SettingsDraft,
   openMenu: Schema.NullOr(MenuId),
@@ -132,28 +139,120 @@ export const Model = Schema.Struct({
 
 export type Model = Schema.Schema.Type<typeof Model>;
 
-export const resolvedTheme = (model: Model): "light" | "dark" => {
-  const preference = model.app?.settings.theme ?? "system";
+// --- daemon state -----------------------------------------------------------
+
+// The facet results, as `h.queries`, `$.queries` and `subscriptions` give them.
+export interface FacetResults {
+  readonly app: AsyncResult.AsyncResult<RuntimeAppDto, RuntimeLinkLost>;
+  readonly activeDevice: AsyncResult.AsyncResult<RuntimeActiveDevice | null, RuntimeLinkLost>;
+  readonly config: AsyncResult.AsyncResult<RuntimeDeviceConfigPayload | null, RuntimeLinkLost>;
+  readonly status: AsyncResult.AsyncResult<RuntimeControlStatus | null, RuntimeLinkLost>;
+  readonly snapshots: AsyncResult.AsyncResult<ReadonlyArray<SnapshotRecord>, RuntimeLinkLost>;
+}
+
+// Every query result of the App: the facets and the viewer's samples.
+export type AppQueries = FacetResults & {
+  readonly samples: Component.KeyedResults<typeof SnapshotSamples>;
+};
+
+// The link to the daemon: `Initial` until every facet has a value, a Failure
+// while any facet has lost it (until the reopened stream delivers again).
+export type RuntimeLink = AsyncResult.AsyncResult<void, RuntimeLinkLost>;
+
+export const runtimeLink = (queries: FacetResults): RuntimeLink =>
+  AsyncResult.map(
+    AsyncResult.all([
+      queries.app,
+      queries.activeDevice,
+      queries.config,
+      queries.status,
+      queries.snapshots,
+    ]),
+    () => undefined,
+  );
+
+// The daemon's last known state. A failed facet keeps its previous value, so
+// a lost link leaves the stale state readable while `linkUp` turns false.
+export interface Daemon {
+  readonly linkUp: boolean;
+  readonly app: RuntimeAppDto | null;
+  readonly activeDevice: RuntimeActiveDevice | null;
+  readonly config: RuntimeDeviceConfigPayload | null;
+  readonly status: RuntimeControlStatus | null;
+  readonly snapshots: ReadonlyArray<SnapshotRecord>;
+}
+
+export const daemonState = (queries: FacetResults): Daemon => ({
+  linkUp: AsyncResult.isSuccess(runtimeLink(queries)),
+  app: Option.getOrNull(AsyncResult.value(queries.app)),
+  activeDevice: AsyncResult.getOrElse(queries.activeDevice, () => null),
+  config: AsyncResult.getOrElse(queries.config, () => null),
+  status: AsyncResult.getOrElse(queries.status, () => null),
+  snapshots: AsyncResult.getOrElse(queries.snapshots, (): ReadonlyArray<SnapshotRecord> => []),
+});
+
+// The device's run state, only while the link is up and the device connected.
+export const deviceState = (daemon: Daemon): RuntimeControlStatus["state"] | null =>
+  daemon.linkUp && daemon.activeDevice?.connected === true ? (daemon.status?.state ?? null) : null;
+
+export const resolvedTheme = (model: Model, app: RuntimeAppDto | null): "light" | "dark" => {
+  const preference = app?.settings.theme ?? "system";
   return preference === "system" ? (model.systemDark ? "dark" : "light") : preference;
 };
 
+// --- snapshot viewer --------------------------------------------------------
+
+type SampleResult = AsyncResult.AsyncResult<
+  SnapshotSampleData,
+  SnapshotUnknown | SnapshotSamplesFailed
+>;
+
+export interface ViewerSnapshot {
+  readonly id: string;
+  // From the live index, or from the loaded samples once the index drops it.
+  readonly record: SnapshotRecord | null;
+  readonly samples: SampleResult;
+}
+
+export const viewerSnapshotIds = (route: AppRoute): ReadonlyArray<string> =>
+  route._tag === "Snapshots" ? routeSnapshotIds(route) : [];
+
+// A viewer owns samples after its one successful download: it keeps the
+// matching record if the live index later reports deletion. A fresh tab has
+// no loaded entry and therefore renders the id as missing.
+export const viewerSnapshots = (
+  route: AppRoute,
+  index: ReadonlyArray<SnapshotRecord>,
+  samples: Component.KeyedResults<typeof SnapshotSamples>,
+): ReadonlyArray<ViewerSnapshot> =>
+  viewerSnapshotIds(route).map((id) => {
+    const result = Option.match(samples.get({ id }), {
+      onNone: (): SampleResult => AsyncResult.initial(),
+      onSome: (entry) => entry.result,
+    });
+    const loaded = AsyncResult.isSuccess(result) ? result.value.record : null;
+    return {
+      id,
+      record: index.find((snapshot) => snapshot.id === id) ?? loaded,
+      samples: result,
+    };
+  });
+
 export const Message = UiSchema.TaggedEnum({
   RouteChanged: { route: AppRoute },
-  SnapshotSamplesLoaded: { id: Schema.String },
-  SnapshotSamplesFailed: { id: Schema.String, message: Schema.String },
   SnapshotCompareToggled: { id: Schema.String },
   SnapshotDeleteToggled: { id: PersistentId },
   SnapshotDeleteConfirmed: { id: PersistentId },
   SnapshotFavoriteChanged: { id: PersistentId, favorite: Schema.Boolean },
-  AppChanged: { app: RuntimeAppDto },
+  // Sent by the facet queries' `onChange` with each new value; `update`
+  // reads the value from `$.queries`.
+  AppChanged: {},
+  ActiveDeviceChanged: {},
+  DeviceConfigChanged: {},
+  SnapshotIndexChanged: {},
   PortsLoaded: { ports: Schema.Array(RuntimePortInfo) },
   PortsRescanned: { ports: Schema.Array(RuntimePortInfo) },
-  ActiveDeviceChanged: { device: Schema.NullOr(RuntimeActiveDevice) },
-  DeviceConfigChanged: { config: Schema.NullOr(RuntimeDeviceConfigPayload) },
-  SnapshotsChanged: { snapshots: Schema.Array(SnapshotRecord) },
-  DeviceStatusReceived: { status: Schema.NullOr(RuntimeControlStatus) },
   FrameReceived: { frame: Schema.NullOr(RuntimeFramePayload) },
-  RuntimeLinkDown: {},
   SystemThemeChanged: { dark: Schema.Boolean },
   CommandSettled: {},
   RtWriteSettled: {},
@@ -234,32 +333,6 @@ const settled = <Args>(run: (rpc: RuntimeRpc, args: Args) => Effect.Effect<unkno
   RuntimeClient.pipe(
     Effect.map((rpc) => (args: Args) => settledCommand(rpc, (client) => run(client, args))),
   );
-
-export class LoadSnapshotSamples extends Command.Service<LoadSnapshotSamples>()(
-  "vscope/LoadSnapshotSamples",
-  {
-    args: {
-      id: Schema.String,
-      durationSeconds: Schema.Finite,
-      sampleRateHz: Schema.NullOr(Schema.Finite),
-    },
-    success: Message,
-  },
-) {
-  static readonly layer = this.toLayer((payload) =>
-    loadSnapshotSamples(payload).pipe(
-      Effect.timeout("30 seconds"),
-      Effect.matchCause({
-        onFailure: (cause) =>
-          Message.SnapshotSamplesFailed({
-            id: payload.id,
-            message: errorReason(Cause.squash(cause)),
-          }),
-        onSuccess: () => Message.SnapshotSamplesLoaded({ id: payload.id }),
-      }),
-    ),
-  );
-}
 
 export class RefreshPorts extends Command.Service<RefreshPorts>()("vscope/RefreshPorts", {
   args: { foreground: Schema.Boolean },
@@ -454,7 +527,6 @@ export class ClearActivity extends Command.Service<ClearActivity>()("vscope/Clea
 // Every Command's implementation. They all require the one RuntimeClient,
 // which the component provides alongside them.
 export const CommandsLive = Layer.mergeAll(
-  LoadSnapshotSamples.layer,
   RefreshPorts.layer,
   ConnectDevice.layer,
   DisconnectDevice.layer,
@@ -493,14 +565,9 @@ const settingsDraftFrom = (settings: Settings): SettingsDraft => ({
 
 const initialModel = (route: AppRoute): Model => ({
   route,
-  app: null,
   ports: [],
-  activeDevice: null,
-  config: null,
-  snapshots: [],
-  status: null,
+  deviceConnected: false,
   frame: null,
-  linkUp: false,
   selectedPort: "",
   timingTotalSecondsDraft: "",
   timingPreTriggerSecondsDraft: "",
@@ -508,11 +575,11 @@ const initialModel = (route: AppRoute): Model => ({
   triggerThresholdDraft: "",
   triggerModeDraft: "disabled",
   rtValueDrafts: [],
+  rtValueSeeds: [],
   channelMapDraft: [],
   snapshotLabelDraft: "",
   compareSelection: [],
   snapshotDeleteCandidate: null,
-  snapshotLoads: {},
   systemDark: false,
   settingsDraft: settingsDraftFrom(DEFAULT_SETTINGS),
   openMenu: null,
@@ -539,28 +606,31 @@ const seedRtValueDrafts = (
   });
 };
 
-const modelWithConfig = (model: Model, config: RuntimeDeviceConfigPayload | null): Model => {
+const modelWithConfig = (
+  model: Model,
+  config: RuntimeDeviceConfigPayload | null,
+  rtCount: number,
+): Model => {
   const timing = config?.timing;
   const trigger = config?.trigger;
-  const rtCount = model.activeDevice?.info?.rtCount ?? 0;
   // RT fields write on commit, so a config emission (e.g. the echo of a write
   // to another field) must not clobber an in-progress edit: reseed only the
   // drafts still matching their previous seed.
-  const previousSeed = seedRtValueDrafts(model.config, rtCount);
+  const previousSeed = model.rtValueSeeds;
+  const seeds = seedRtValueDrafts(config, rtCount);
 
   return {
     ...model,
-    config,
-    linkUp: true,
     timingTotalSecondsDraft: timing ? String(timing.totalDurationSeconds) : "",
     timingPreTriggerSecondsDraft: timing ? String(timing.preTriggerSeconds) : "",
     triggerChannelDraft: trigger ? String(trigger.channel) : "",
     triggerThresholdDraft: trigger ? String(trigger.threshold) : "",
     triggerModeDraft: trigger?.mode ?? "disabled",
-    rtValueDrafts: seedRtValueDrafts(config, rtCount).map((seed, index) => {
+    rtValueDrafts: seeds.map((seed, index) => {
       const draft = model.rtValueDrafts[index];
       return draft !== undefined && draft !== previousSeed[index] ? draft : seed;
     }),
+    rtValueSeeds: seeds,
     channelMapDraft: config?.channelMap.map(String) ?? [],
   };
 };
@@ -667,58 +737,12 @@ const failLocal = (model: Model, message: string): Model => ({
   error: message,
 });
 
-// A sample download starts once the route names an id and its record is
-// known; the route and the snapshots facet can arrive in either order.
-const withSampleLoads = (
-  model: Model,
-): {
-  readonly model: Model;
-  readonly loads: ReadonlyArray<ReturnType<typeof LoadSnapshotSamples.make>>;
-} => {
-  if (model.route._tag !== "Snapshots") return { model, loads: [] };
-  const pending = routeSnapshotIds(model.route).flatMap((id) => {
-    if (model.snapshotLoads[id] !== undefined) return [];
-    const record = model.snapshots.find((snapshot) => snapshot.id === id);
-    return record ? [{ id, record }] : [];
-  });
-  if (pending.length === 0) return { model, loads: [] };
-  const snapshotLoads = { ...model.snapshotLoads };
-  for (const { id } of pending) snapshotLoads[id] = { status: "loading", message: null };
-  return {
-    model: { ...model, snapshotLoads },
-    loads: pending.map(({ id, record }) =>
-      LoadSnapshotSamples.make({
-        id,
-        durationSeconds: record.totalDurationSeconds,
-        sampleRateHz: record.sampleRateHz,
-      }),
-    ),
-  };
-};
-
-// A viewer owns samples after its one successful download. Keep the matching
-// metadata in that tab if the live index later reports deletion; a fresh tab
-// has no loaded entry and therefore renders the id as missing.
-const withLoadedViewerSnapshots = (
-  model: Model,
-  snapshots: ReadonlyArray<SnapshotRecord>,
-): ReadonlyArray<SnapshotRecord> => {
-  if (model.route._tag !== "Snapshots") return snapshots;
-  const routeIds = new Set(routeSnapshotIds(model.route));
-  const retained = model.snapshots.filter(
-    (snapshot) =>
-      routeIds.has(snapshot.id) &&
-      model.snapshotLoads[snapshot.id]?.status === "loaded" &&
-      !snapshots.some((current) => current.id === snapshot.id),
-  );
-  return [...snapshots, ...retained];
-};
-
 const changedChannelMap = (
   model: Model,
+  daemon: Daemon,
 ): { readonly writes: ReadonlyArray<ChannelMapWrite> } | { readonly error: string } => {
-  const current = model.config?.channelMap ?? [];
-  const variableCount = model.activeDevice?.variables.length ?? 0;
+  const current = daemon.config?.channelMap ?? [];
+  const variableCount = daemon.activeDevice?.variables.length ?? 0;
   const writes: Array<ChannelMapWrite> = [];
   for (const [channel, draft] of model.channelMapDraft.entries()) {
     const variable = parseNonNegativeInteger(draft);
@@ -736,28 +760,80 @@ const changedChannelMap = (
 // root holds the route: the first arrives through props, later ones as
 // RouteChanged from the Router subscription.
 
+// An `onChange` that tells `update` about each settled value of a facet. A
+// failure keeps the drafts as they are, and a `waiting` result is a reopen
+// whose value `update` has already seen.
+const onSettled =
+  (message: Message) =>
+  <A, E>(result: AsyncResult.AsyncResult<A, E>): Message | undefined =>
+    AsyncResult.isSuccess(result) && !result.waiting ? message : undefined;
+
+// What Back, forward and a reload bring back. Nothing in flight survives a
+// restore: the Command behind `busy` isn't running, and its error toast is
+// about a request from before. Menus, dialogs and the delete confirmation are
+// transient, and the last live frame is stale. Drafts, selections and the
+// scanned ports stay. `deviceConnected` stays too, so the first active-device
+// value after a restore still notices a connection that dropped meanwhile.
+export const restoreModel = (model: Model): Model => ({
+  ...model,
+  busy: null,
+  error: null,
+  openMenu: null,
+  snapshotDeleteCandidate: null,
+  frame: null,
+});
+
 const AppDef = Component.define({
   name: "App",
   props: Schema.Struct({ route: AppRoute }),
   model: Model,
   message: Message,
+  // The facets are live daemon state: a saved copy would show a device state
+  // that is no longer true until the stream reopens, and the app facet's logs
+  // would bloat `history.state`. Samples are large and re-download on reload.
+  queries: {
+    app: {
+      query: RuntimeApp,
+      args: () => ({}),
+      restore: false,
+      onChange: onSettled(Message.AppChanged()),
+    },
+    activeDevice: {
+      query: ActiveDevice,
+      args: () => ({}),
+      restore: false,
+      onChange: onSettled(Message.ActiveDeviceChanged()),
+    },
+    config: {
+      query: DeviceConfig,
+      args: () => ({}),
+      restore: false,
+      onChange: onSettled(Message.DeviceConfigChanged()),
+    },
+    status: { query: DeviceStatus, args: () => ({}), restore: false },
+    snapshots: {
+      query: SnapshotIndex,
+      args: () => ({}),
+      restore: false,
+      onChange: onSettled(Message.SnapshotIndexChanged()),
+    },
+    samples: {
+      queryMany: SnapshotSamples,
+      args: ({ model }) => viewerSnapshotIds(model.route).map((id) => ({ id })),
+      restore: false,
+    },
+  },
+  restore: restoreModel,
 });
 
 export const AppLogic = AppDef.logic({
-  init: ($) => $.set(initialModel($.props.route)).run(RefreshPorts.make({ foreground: false })),
+  // The port list is in a restored Model, and opening the ports menu rescans.
+  init: ($) =>
+    $.set(initialModel($.props.route)).run(
+      RefreshPorts.make({ foreground: false }).pipe(Command.skipOnRestore),
+    ),
   update: {
-    RouteChanged: ($, { route }) => {
-      const { model, loads } = withSampleLoads({ ...$.model, route });
-      return $.set(model).run(...loads);
-    },
-    SnapshotSamplesLoaded: ($, { id }) =>
-      $.evolve({
-        snapshotLoads: (loads) => ({ ...loads, [id]: { status: "loaded", message: null } }),
-      }),
-    SnapshotSamplesFailed: ($, { id, message }) =>
-      $.evolve({
-        snapshotLoads: (loads) => ({ ...loads, [id]: { status: "failed", message } }),
-      }),
+    RouteChanged: ($, { route }) => $.evolve({ route }),
     SnapshotCompareToggled: ($, { id }) => {
       const model = $.model;
       if (model.compareSelection.includes(id)) {
@@ -767,8 +843,9 @@ export const AppLogic = AppDef.logic({
       }
       // The view disables incompatible checkboxes, so this guard only holds
       // the invariant; an incompatible id is a no-op rather than an error.
-      const candidate = model.snapshots.find((snapshot) => snapshot.id === id);
-      const anchor = model.snapshots.find((snapshot) => snapshot.id === model.compareSelection[0]);
+      const { snapshots } = daemonState($.queries);
+      const candidate = snapshots.find((snapshot) => snapshot.id === id);
+      const anchor = snapshots.find((snapshot) => snapshot.id === model.compareSelection[0]);
       return !candidate || (anchor && !snapshotsCompatible(anchor, candidate))
         ? model
         : $.evolve({ compareSelection: (selection) => [...selection, id] });
@@ -783,79 +860,77 @@ export const AppLogic = AppDef.logic({
       $.evolve({ busy: "favoriteSnapshot", error: null }).run(
         SetSnapshotFavorite.make({ id, favorite }),
       ),
-    AppChanged: ($, { app }) => {
+    AppChanged: ($) => {
       const model = $.model;
+      const { app, activeDevice } = daemonState($.queries);
+      if (app === null) return model;
       return $.evolve({
-        app,
         selectedPort: nextSelectedPort(
           model.selectedPort,
-          model.activeDevice,
+          activeDevice,
           app.settings.lastDevicePath,
         ),
-        linkUp: true,
         settingsDraft:
           model.openMenu === "settings" ? model.settingsDraft : settingsDraftFrom(app.settings),
       });
     },
     PortsLoaded: ($, { ports }) => {
       const model = $.model;
+      const { app, activeDevice } = daemonState($.queries);
       const refreshSettled = model.busy === "refresh";
       return $.evolve({
         ports,
         selectedPort: nextSelectedPort(
           model.selectedPort,
-          model.activeDevice,
-          model.app?.settings.lastDevicePath ?? null,
+          activeDevice,
+          app?.settings.lastDevicePath ?? null,
         ),
-        linkUp: true,
         busy: refreshSettled ? null : model.busy,
         error: refreshSettled ? null : model.error,
       });
     },
-    PortsRescanned: ($, { ports }) =>
-      $.evolve({
+    PortsRescanned: ($, { ports }) => {
+      const { app, activeDevice } = daemonState($.queries);
+      return $.evolve({
         ports,
         selectedPort: nextSelectedPort(
           $.model.selectedPort,
-          $.model.activeDevice,
-          $.model.app?.settings.lastDevicePath ?? null,
+          activeDevice,
+          app?.settings.lastDevicePath ?? null,
         ),
-        linkUp: true,
-      }),
-    ActiveDeviceChanged: ($, { device }) => {
+      });
+    },
+    // A device that drops its connection clears the last frame and rescans
+    // ports. Its stale run state stays in the status facet, but `deviceState`
+    // only reads it while the device is connected.
+    ActiveDeviceChanged: ($) => {
       const model = $.model;
-      const connectionLost = model.activeDevice?.connected === true && device?.connected !== true;
+      const device = daemonState($.queries).activeDevice;
+      const connected = device?.connected === true;
+      const connectionLost = model.deviceConnected && !connected;
       const next = $.evolve({
-        activeDevice: device,
         selectedPort: device?.path ?? model.selectedPort,
-        status: connectionLost ? null : model.status,
+        deviceConnected: connected,
         frame: connectionLost ? null : model.frame,
-        linkUp: true,
       });
       return connectionLost ? next.run(RefreshPorts.make({ foreground: false })) : next;
     },
-    DeviceConfigChanged: ($, { config }) => modelWithConfig($.model, config),
-    SnapshotsChanged: ($, { snapshots }) => {
-      const model = $.model;
-      const visibleSnapshots = withLoadedViewerSnapshots(model, snapshots);
-      const { model: next, loads } = withSampleLoads({
-        ...model,
-        snapshots: visibleSnapshots,
-        linkUp: true,
-        compareSelection: model.compareSelection.filter((id) =>
-          visibleSnapshots.some((snapshot) => snapshot.id === id),
-        ),
-        snapshotDeleteCandidate: visibleSnapshots.some(
-          (snapshot) => snapshot.id === model.snapshotDeleteCandidate,
-        )
-          ? model.snapshotDeleteCandidate
-          : null,
-      });
-      return $.set(next).run(...loads);
+    DeviceConfigChanged: ($) => {
+      const { config, activeDevice } = daemonState($.queries);
+      return modelWithConfig($.model, config, activeDevice?.info?.rtCount ?? 0);
     },
-    DeviceStatusReceived: ($, { status }) => $.evolve({ status, linkUp: true }),
+    // A selection or pending deletion of a capture the index no longer holds
+    // has nothing to act on.
+    SnapshotIndexChanged: ($) => {
+      const { snapshots } = daemonState($.queries);
+      const known = (id: string) => snapshots.some((snapshot) => snapshot.id === id);
+      return $.evolve({
+        compareSelection: (selection) => selection.filter(known),
+        snapshotDeleteCandidate: (candidate) =>
+          candidate !== null && known(candidate) ? candidate : null,
+      });
+    },
     FrameReceived: ($, { frame }) => $.evolve({ frame }),
-    RuntimeLinkDown: ($) => $.evolve({ linkUp: false }),
     SystemThemeChanged: ($, { dark }) => $.evolve({ systemDark: dark }),
     CommandSettled: ($) => $.evolve({ busy: null, error: null }),
     RtWriteSettled: ($) => $.evolve({ error: null }),
@@ -870,12 +945,13 @@ export const AppLogic = AppDef.logic({
     MenuToggled: ($, { menu }) => {
       const model = $.model;
       const opening = model.openMenu !== menu;
+      const { app } = daemonState($.queries);
       const next = $.evolve({
         openMenu: opening ? menu : null,
         snapshotLabelDraft: opening && menu === "saveSnapshot" ? "" : model.snapshotLabelDraft,
         settingsDraft:
-          opening && menu === "settings" && model.app
-            ? settingsDraftFrom(model.app.settings)
+          opening && menu === "settings" && app
+            ? settingsDraftFrom(app.settings)
             : model.settingsDraft,
       });
       return opening && menu === "ports"
@@ -883,12 +959,14 @@ export const AppLogic = AppDef.logic({
         : next;
     },
     MenuClosed: ($) => $.evolve({ openMenu: null, snapshotDeleteCandidate: null }),
-    SelectedPortChanged: ($, { path }) =>
-      $.model.activeDevice?.connected === true && $.model.activeDevice.path !== path
+    SelectedPortChanged: ($, { path }) => {
+      const { activeDevice } = daemonState($.queries);
+      return activeDevice?.connected === true && activeDevice.path !== path
         ? $.evolve({ selectedPort: path, openMenu: null, busy: "connect", error: null }).run(
             ConnectDevice.make({ path }),
           )
-        : $.evolve({ selectedPort: path, openMenu: null }),
+        : $.evolve({ selectedPort: path, openMenu: null });
+    },
     TimingTotalChanged: ($, { value }) => $.evolve({ timingTotalSecondsDraft: value }),
     TimingPreTriggerChanged: ($, { value }) => $.evolve({ timingPreTriggerSecondsDraft: value }),
     TriggerChannelChanged: ($, { value }) => $.evolve({ triggerChannelDraft: value }),
@@ -900,7 +978,8 @@ export const AppLogic = AppDef.logic({
       }),
     RtValueCommitted: ($, { index, value }) => {
       const model = $.model;
-      const seed = String(new Map(model.config?.rtValues ?? []).get(index) ?? "");
+      const { config } = daemonState($.queries);
+      const seed = String(new Map(config?.rtValues ?? []).get(index) ?? "");
       const withDraft = (draft: string): Model => ({
         ...model,
         rtValueDrafts: model.rtValueDrafts.map((entry, position) =>
@@ -992,7 +1071,7 @@ export const AppLogic = AppDef.logic({
       );
     },
     SetChannelMapRequested: ($) => {
-      const result = changedChannelMap($.model);
+      const result = changedChannelMap($.model, daemonState($.queries));
       if ("error" in result) return failLocal($.model, result.error);
       if (result.writes.length === 0) return $.evolve({ openMenu: null, error: null });
       return $.evolve({ openMenu: null, busy: "setChannelMap", error: null }).run(

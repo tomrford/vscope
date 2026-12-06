@@ -19,11 +19,11 @@ if (container === null) {
 }
 
 // The root reads its first route from the Router and follows later ones
-// through its Router subscription. Every load starts from `init`, so history
-// restore stays off. DevTools attach from the Vite plugin in development
-// only; nothing here ships them.
+// through its Router subscription. Back, forward and a reload restore the
+// App's Model as its `restore` leaves it; its queries refetch. DevTools attach
+// from the Vite plugin in development only; nothing here ships them.
 const Main = BrowserHost.mount(App, Router.props(AppRoute), container).pipe(
-  Layer.provide(BrowserRouter.layer({ routes: AppRoute, restore: false })),
+  Layer.provide(BrowserRouter.layer({ routes: AppRoute })),
 );
 
 Layer.launch(Main).pipe(Effect.runFork);
