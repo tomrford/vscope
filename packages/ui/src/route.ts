@@ -1,34 +1,37 @@
 import { Schema, pipe } from "effect";
-import { literal, mapTo, oneOf, parseUrlWithFallback, query, r, root } from "foldkit/route";
+import {
+  defineRouteUnion,
+  literal,
+  mapTo,
+  oneOf,
+  parseUrlWithFallback,
+  query,
+  root,
+} from "foldkit/route";
 import type { Url } from "foldkit/url";
 
 // The live scope is the root; snapshot viewing/comparison opens as its own
 // route (usually a new tab) identified by the ids it plots.
-export const LiveRoute = r("LiveRoute");
-export type LiveRoute = typeof LiveRoute.Type;
-
-export const SnapshotsRoute = r("SnapshotsRoute", {
-  ids: Schema.optionalKey(Schema.String),
+export const Route = defineRouteUnion({
+  LiveRoute: {},
+  SnapshotsRoute: { ids: Schema.optionalKey(Schema.String) },
+  NotFoundRoute: { path: Schema.String },
 });
-export type SnapshotsRoute = typeof SnapshotsRoute.Type;
+export type Route = typeof Route.Type;
+export type SnapshotsRoute = typeof Route.SnapshotsRoute.Type;
 
-export const NotFoundRoute = r("NotFoundRoute", { path: Schema.String });
-export type NotFoundRoute = typeof NotFoundRoute.Type;
-
-export const Route = Schema.Union([LiveRoute, SnapshotsRoute, NotFoundRoute]);
-export type Route = Schema.Schema.Type<typeof Route>;
-
-const liveRouter = pipe(root, mapTo(LiveRoute));
+const liveRouter = pipe(root, mapTo(Route.LiveRoute));
 
 const snapshotsRouter = pipe(
   literal("snapshots"),
   query(Schema.Struct({ ids: Schema.optionalKey(Schema.String) })),
-  mapTo(SnapshotsRoute),
+  mapTo(Route.SnapshotsRoute),
 );
 
 const router = oneOf(liveRouter, snapshotsRouter);
 
-export const parseRoute = (url: Url): Route => parseUrlWithFallback(router, NotFoundRoute)(url);
+export const parseRoute = (url: Url): Route =>
+  parseUrlWithFallback(router, Route.NotFoundRoute)(url);
 
 // The ids query parameter is a comma-separated list of snapshot ids.
 export const routeSnapshotIds = (route: SnapshotsRoute): ReadonlyArray<string> =>

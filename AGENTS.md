@@ -25,5 +25,5 @@ Run `check` before handoff.
 
 Clone upstream sources into `.repos/` (gitignored) only when needed.
 
-- Effect: https://github.com/Effect-TS/effect-smol at the tag matching `effect` in `package.json`; see `.agents/skills/effect-ts`.
+- Effect: https://github.com/Effect-TS/effect at the tag matching `effect` in `package.json`; see `.agents/skills/effect-ts`.
 - liveline: https://github.com/benjitaylor/liveline, origin of `packages/liveplot` (snapshot in `THIRD_PARTY_NOTICES.md`).

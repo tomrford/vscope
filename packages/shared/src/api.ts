@@ -157,11 +157,12 @@ export class RuntimeApiError extends Schema.TaggedError<RuntimeApiError>("Runtim
   },
 ) {}
 
-export class RuntimeDeviceLost extends Schema.TaggedError<RuntimeDeviceLost>(
+export class RuntimeDeviceLost extends Schema.TaggedError<RuntimeDeviceLost>("RuntimeDeviceLost")(
   "RuntimeDeviceLost",
-)("RuntimeDeviceLost", {
-  reason: Schema.String,
-}) {}
+  {
+    reason: Schema.String,
+  },
+) {}
 
 export class RuntimeFramePayload extends Schema.Class<RuntimeFramePayload>("RuntimeFramePayload")({
   values: Schema.Array(Schema.Finite),
