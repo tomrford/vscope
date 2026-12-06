@@ -10,15 +10,13 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
-    "ignoreDeprecations": "6.0",
-    "baseUrl": ".",
     "paths": {
-      "@vscope/liveplot": ["packages/liveplot/src/index.ts"],
-      "@vscope/liveplot/*": ["packages/liveplot/src/*"],
-      "@vscope/persistence": ["packages/persistence/src/index.ts"],
-      "@vscope/runtime": ["packages/runtime/src/index.ts"],
-      "@vscope/serial": ["packages/serial/src/index.ts"],
-      "@vscope/shared": ["packages/shared/src/index.ts"]
+      "@vscope/liveplot": ["./packages/liveplot/src/index.ts"],
+      "@vscope/liveplot/*": ["./packages/liveplot/src/*"],
+      "@vscope/persistence": ["./packages/persistence/src/index.ts"],
+      "@vscope/runtime": ["./packages/runtime/src/index.ts"],
+      "@vscope/serial": ["./packages/serial/src/index.ts"],
+      "@vscope/shared": ["./packages/shared/src/index.ts"]
     },
     "plugins": [
       {

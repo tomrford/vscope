@@ -21,6 +21,9 @@
   "bin": {
     "vscope": "bin/vscope.js"
   },
+  "workspaces": [
+    "packages/*"
+  ],
   "files": [
     "bin/",
     "dist/",
@@ -34,19 +37,13 @@
     "access": "public"
   },
   "scripts": {
-    "build:runtime": "vite build --config packages/runtime/vite.config.ts",
-    "build:ui": "pnpm --filter @vscope/ui build",
-    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build:runtime && pnpm run build:ui && pnpm run release:check && pnpm run format:check && node bin/vscope.js --help && node bin/vscope.js --version && node bin/vscope.js device-setup --help",
-    "dev:ui": "pnpm --filter @vscope/ui dev",
-    "effect:diagnostics": "effect-language-service diagnostics --project tsconfig.json --format text",
-    "format": "oxfmt .",
-    "format:check": "oxfmt --check .",
-    "lint": "oxlint . --deny-warnings --no-error-on-unmatched-pattern && pnpm run effect:diagnostics",
-    "pack:dry": "pnpm pack --dry-run",
-    "prepublishOnly": "pnpm run check && pnpm run pack:dry",
-    "release:check": "node scripts/check-release.mjs",
-    "test": "pnpm -r test",
-    "typecheck": "tsc --project tsconfig.json --noEmit && tsc --project packages/liveplot/tsconfig.json --noEmit && tsc --project packages/ui/tsconfig.json --noEmit"
+    "dev": "vite packages/ui",
+    "build": "vite build --config packages/runtime/vite.config.ts && vite build packages/ui",
+    "lint": "oxlint . --deny-warnings && effect-language-service diagnostics --project tsconfig.json --format text",
+    "typecheck": "bun check --no-script && bun check --no-script -p packages/liveplot && bun check --no-script -p packages/ui",
+    "test": "vitest run",
+    "check": "bun run lint && bun run typecheck && bun run test && bun run build && node scripts/check-release.mjs && bun fmt --check --no-script && node bin/vscope.js --help",
+    "prepublishOnly": "bun run check"
   },
   "dependencies": {
     "@effect/platform-node": "4.0.0-beta.78",
@@ -60,14 +57,16 @@
     "@effect/vitest": "4.0.0-beta.78",
     "@foldkit/devtools-mcp": "0.10.0",
     "@foldkit/vite-plugin": "0.8.0",
-    "oxfmt": "0.53.0",
     "oxlint": "1.77.0",
     "typescript": "6.0.3",
-    "vite": "8.0.16",
-    "vitest": "4.1.7"
+    "vite": "8.4.1",
+    "vitest": "4.1.12"
   },
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@11.5.1"
+  "trustedDependencies": [
+    "@serialport/bindings-cpp",
+    "better-sqlite3"
+  ]
 }

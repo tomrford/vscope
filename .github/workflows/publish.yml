@@ -22,11 +22,9 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 11.5.1
+      - uses: oven-sh/setup-bun@v2
 
-      - run: pnpm install --frozen-lockfile
+      - run: bun install --frozen-lockfile
       - name: Validate release
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}

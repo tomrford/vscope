@@ -9,9 +9,6 @@
   "exports": {
     ".": "./src/index.ts"
   },
-  "scripts": {
-    "test": "vitest run src"
-  },
   "dependencies": {
     "@effect/sql-sqlite-node": "4.0.0-beta.78",
     "@vscope/shared": "workspace:*",

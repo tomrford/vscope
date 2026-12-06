@@ -78,11 +78,11 @@ vscope listens only on localhost and does not use authentication. Do not expose 
 
 ## Develop vscope
 
-Use Node.js 24 and pnpm 11.5.1, matching CI. [Nix](https://nixos.org/download/) with flakes enabled provides this toolchain via `flake.nix` (and `.envrc` for direnv):
+Use Node.js 24 and [Bun](https://bun.com) 1.4.4 or later. Bun installs dependencies and runs the checks; vscope itself runs on Node.js:
 
 ```bash
-nix develop -c pnpm install --frozen-lockfile
-nix develop -c pnpm run check
+bun install --frozen-lockfile
+bun run check
 ```
 
 After the check has built the runtime, start it in one terminal:
@@ -94,7 +94,7 @@ node bin/vscope.js
 Start the UI development server in another terminal:
 
 ```bash
-pnpm run dev:ui
+bun run dev
 ```
 
 The development UI runs at <http://127.0.0.1:5173> and connects to the runtime at <http://127.0.0.1:5174>.
