@@ -11,9 +11,21 @@ import { Effect, Option, Schema } from "effect";
 
 import { channelColor } from "./liveplot.ts";
 
-// Snapshot sample data and the shared viewport live outside the UI model,
-// mirroring liveplot.ts: the model tracks load status and route only, while
-// the canvases and their pan/zoom interactions render from this store.
+// The canvases and their shared pan/zoom viewport live outside the UI model,
+// mirroring liveplot.ts. Decoded samples are a query result; the viewer's
+// subscription pushes the plotted entries, samples included, into this store.
+
+// Decoded samples: one point series per channel. Mutable arrays because the
+// plot engine takes `LivePoint[]`; nothing here writes to them after decoding.
+export const LoadedSamples = Schema.Struct({
+  channels: Schema.mutable(
+    Schema.Array(
+      Schema.mutable(Schema.Array(Schema.Struct({ time: Schema.Finite, value: Schema.Finite }))),
+    ),
+  ),
+  durationSeconds: Schema.Finite,
+});
+export type LoadedSamples = Schema.Schema.Type<typeof LoadedSamples>;
 
 export interface SnapshotViewEntry {
   readonly id: string;
@@ -23,14 +35,10 @@ export interface SnapshotViewEntry {
   readonly sampleRateHz: number | null;
   readonly channelCount: number;
   readonly channelLabels: ReadonlyArray<string>;
+  // `null` while the samples load (or failed to).
+  readonly samples: LoadedSamples | null;
 }
 
-interface LoadedSamples {
-  readonly channels: ReadonlyArray<Array<LivePoint>>;
-  readonly durationSeconds: number;
-}
-
-const samplesById = new Map<string, LoadedSamples>();
 const plots = new Map<number, LivePlotEngine>();
 let viewEntries: ReadonlyArray<SnapshotViewEntry> = [];
 let viewKey = "";
@@ -52,7 +60,7 @@ const currentDomain = (): TimeDomain => viewport ?? fullDomain();
 
 const seriesFor = (channel: number): Array<LiveSeries> =>
   viewEntries.flatMap((entry, index) => {
-    const points = samplesById.get(entry.id)?.channels[channel];
+    const points = entry.samples?.channels[channel];
     if (!points || points.length === 0) return [];
     return [
       {
@@ -91,7 +99,7 @@ const configFor = (channel: number) => {
     series: seriesFor(channel),
     windowSecs: domain.end - domain.start,
     paused: true,
-    loading: viewEntries.some((entry) => !samplesById.has(entry.id)),
+    loading: viewEntries.some((entry) => entry.samples === null),
     emptyText: viewEntries.length === 0 ? "No snapshots selected" : "No data for this channel",
     theme,
     scrubEnabled: true,
@@ -130,7 +138,10 @@ export const setSnapshotPlotTheme = (nextTheme: Exclude<Theme, "system">): void 
 
 // --- sample loading -----------------------------------------------------
 
-export class SnapshotSamplesError extends Error {}
+export class SnapshotSamplesError extends Schema.TaggedError<SnapshotSamplesError>()(
+  "SnapshotSamplesError",
+  { reason: Schema.String },
+) {}
 
 const decodeSamples = (
   buffer: ArrayBuffer,
@@ -161,7 +172,7 @@ const decodeSamples = (
 const headerInt = (response: Response, name: string): number => {
   const value = Number(response.headers.get(name));
   if (!Number.isInteger(value) || value < 0) {
-    throw new SnapshotSamplesError(`Missing or invalid ${name} header.`);
+    throw new SnapshotSamplesError({ reason: `Missing or invalid ${name} header.` });
   }
   return value;
 };
@@ -171,34 +182,38 @@ export const loadSnapshotSamples = Effect.fn("SnapshotSamples.load")(function* (
   readonly durationSeconds: number;
   readonly sampleRateHz: number | null;
 }) {
-  yield* Effect.tryPromise({
+  return yield* Effect.tryPromise({
     try: async (signal) => {
       const response = await fetch(
         `${RuntimeEndpoint.snapshots}/${encodeURIComponent(input.id)}/samples`,
         { signal },
       );
       if (!response.ok) {
-        throw new SnapshotSamplesError(`Sample download failed (${response.status}).`);
+        throw new SnapshotSamplesError({ reason: `Sample download failed (${response.status}).` });
       }
       const channelCount = headerInt(response, "x-vscope-channel-count");
       const sampleCount = headerInt(response, "x-vscope-sample-count");
       const buffer = await response.arrayBuffer();
       const expected = channelCount * sampleCount * Float32Array.BYTES_PER_ELEMENT;
       if (buffer.byteLength !== expected) {
-        throw new SnapshotSamplesError(
-          `Expected ${expected} sample bytes, received ${buffer.byteLength}.`,
-        );
+        throw new SnapshotSamplesError({
+          reason: `Expected ${expected} sample bytes, received ${buffer.byteLength}.`,
+        });
       }
-      samplesById.set(
-        input.id,
-        decodeSamples(buffer, channelCount, sampleCount, input.durationSeconds, input.sampleRateHz),
+      return decodeSamples(
+        buffer,
+        channelCount,
+        sampleCount,
+        input.durationSeconds,
+        input.sampleRateHz,
       );
-      render();
     },
     catch: (cause) =>
       cause instanceof SnapshotSamplesError
         ? cause
-        : new SnapshotSamplesError(cause instanceof Error ? cause.message : String(cause)),
+        : new SnapshotSamplesError({
+            reason: cause instanceof Error ? cause.message : String(cause),
+          }),
   });
 });
 
