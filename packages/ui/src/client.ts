@@ -2,6 +2,7 @@ import { errorReason, makeRuntimeRpcClient, runtimeRpcSocketUrl } from "@vscope/
 import { Cause, Context, Effect, Layer, Schema, Stream, SubscriptionRef } from "effect";
 import { RpcClient } from "effect/rpc";
 import { Component } from "effect/ui";
+import { Toaster } from "effect/ui/kit";
 
 export type RuntimeRpc = Effect.Success<ReturnType<typeof makeRuntimeRpcClient>>;
 
@@ -55,23 +56,71 @@ export const RuntimeClientLive: Layer.Layer<RuntimeClient | RuntimeConnection> =
     }),
   );
 
-// A Command body over the RuntimeClient: the call, bounded by a timeout, ends
-// silently on success and as the component's own message on failure. The
-// daemon records the failures it raised in Activity too; a client-side one
-// (timeout, lost socket) is only known here.
-export const runtimeCall = <Args, Msg>(
-  call: (rpc: RuntimeRpc, args: Args) => Effect.Effect<unknown, unknown>,
-  onFailure: (reason: string, args: Args) => Msg,
-) =>
-  RuntimeClient.pipe(
-    Effect.map(
-      (rpc) => (args: Args) =>
-        call(rpc, args).pipe(
-          Effect.timeout("15 seconds"),
-          Effect.matchCause({
-            onSuccess: (): Msg | Component.Noop => Component.noop,
-            onFailure: (cause) => onFailure(errorReason(Cause.squash(cause)), args),
-          }),
-        ),
+export interface FailureToast<Args> {
+  readonly id: string | ((args: Args) => string);
+  readonly title: string | ((args: Args) => string);
+}
+
+// Runs an RPC effect bounded by a timeout; on failure posts an error toast via
+// Toaster and returns Component.noop, on success returns onSuccess().
+export const runWithToast = <Msg>(
+  effect: Effect.Effect<unknown, unknown>,
+  toast: { readonly id: string; readonly title: string },
+  onSuccess: () => Msg,
+): Effect.Effect<Msg | Component.Noop, never, Toaster> =>
+  Toaster.use((toaster) =>
+    effect.pipe(
+      Effect.timeout("15 seconds"),
+      Effect.matchCauseEffect({
+        onSuccess: (): Effect.Effect<Msg | Component.Noop> => Effect.succeed(onSuccess()),
+        onFailure: (cause): Effect.Effect<Msg | Component.Noop> =>
+          toaster
+            .add({
+              id: toast.id,
+              title: toast.title,
+              description: errorReason(Cause.squash(cause)),
+              type: "error",
+              priority: "high",
+            })
+            .pipe(Effect.as(Component.noop)),
+      }),
     ),
   );
+
+const resolveToast = <Args>(failure: FailureToast<Args>, args: Args) => ({
+  id: typeof failure.id === "function" ? failure.id(args) : failure.id,
+  title: typeof failure.title === "function" ? failure.title(args) : failure.title,
+});
+
+// Silent Command body over RuntimeClient: posts an error toast on failure and
+// sends no message back to the component.
+export const rpcCommand = <Args>(
+  call: (rpc: RuntimeRpc, args: Args) => Effect.Effect<unknown, unknown>,
+  failure: FailureToast<Args>,
+) =>
+  Effect.gen(function* () {
+    const rpc = yield* RuntimeClient;
+    const toaster = yield* Toaster;
+    return (args: Args) =>
+      runWithToast(call(rpc, args), resolveToast(failure, args), () => Component.noop).pipe(
+        Effect.provideService(Toaster, toaster),
+        Effect.asVoid,
+      );
+  });
+
+// Command body that notifies the component on success (for example to close a
+// form popover) and leaves it untouched with a toast on failure so edits stay
+// on screen.
+export const rpcAction = <Args, Msg>(
+  call: (rpc: RuntimeRpc, args: Args) => Effect.Effect<unknown, unknown>,
+  failure: FailureToast<Args>,
+  onSuccess: (args: Args) => Msg,
+) =>
+  Effect.gen(function* () {
+    const rpc = yield* RuntimeClient;
+    const toaster = yield* Toaster;
+    return (args: Args) =>
+      runWithToast(call(rpc, args), resolveToast(failure, args), () => onSuccess(args)).pipe(
+        Effect.provideService(Toaster, toaster),
+      );
+  });

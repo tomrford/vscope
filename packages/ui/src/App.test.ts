@@ -1,23 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
-import { DEFAULT_SETTINGS } from "@vscope/shared";
+import { DEFAULT_SETTINGS, Settings } from "@vscope/shared";
 import { Effect, Option } from "effect";
 import { Story } from "effect/ui/testing";
-import { vi } from "vitest";
 
 import { AppMessage, AppNoDeps } from "./App.ts";
 import { appOf, resolvedTheme } from "./daemon.ts";
 import { AppRoute } from "./route.ts";
 import { runtimeApp } from "./testFixtures.ts";
-
-// Tests run without the StyleX compiler, whose runtime refuses to run
-// uncompiled. Class names don't matter to what a test asserts.
-vi.mock("@stylexjs/stylex", () => ({
-  create: (styles: object) => styles,
-  defineVars: (vars: object) => vars,
-  createTheme: () => ({}),
-  keyframes: () => "keyframes",
-  props: () => ({ className: "" }),
-}));
 
 const liveRoute = Option.getOrThrow(AppRoute.parse("/"));
 const viewerRoute = Option.getOrThrow(AppRoute.parse("/snapshots?ids=snap-1"));
@@ -30,14 +19,16 @@ describe("App", () => {
       const theme = () =>
         resolvedTheme(appOf(s.queries.app)?.settings.theme ?? "system", s.model.systemDark);
       expect(theme()).toBe("light");
-      // The canvases draw their own colours, so a subscription keeps them in step.
       expect(s.subscriptions).toContain('plotTheme:"light"');
 
       s.send(AppMessage.SystemThemeChanged({ dark: true }));
       expect(theme()).toBe("dark");
       expect(s.subscriptions).toContain('plotTheme:"dark"');
 
-      s.loaded("app", runtimeApp({ settings: { ...DEFAULT_SETTINGS, theme: "light" } }));
+      s.loaded(
+        "app",
+        runtimeApp({ settings: Settings.make({ ...DEFAULT_SETTINGS, theme: "light" }) }),
+      );
       expect(theme()).toBe("light");
     }),
   );

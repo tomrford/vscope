@@ -14,11 +14,10 @@ const chartColors = ["#2563eb", "#c026d3", "#059669", "#d97706", "#7c3aed"] as c
 export const channelColor = (channel: number): string =>
   chartColors[channel % chartColors.length] ?? chartColors[0];
 
-export interface LiveFrameInput {
+export interface LivePlotConfig {
   readonly path: string;
   readonly labels: ReadonlyArray<string>;
   readonly mapping: ReadonlyArray<number>;
-  readonly values: ReadonlyArray<number> | null;
   readonly windowSeconds: number;
 }
 
@@ -87,27 +86,35 @@ export const releaseLivePlot = (mounted: MountedLivePlot | null): Effect.Effect<
     if (engines.get(mounted.channel) === mounted.engine) engines.delete(mounted.channel);
   });
 
-export const ingestLiveFrame = (input: LiveFrameInput): void => {
-  const channelCount = Math.max(input.labels.length, input.values?.length ?? 0);
-  const continuingDevice = activePath === input.path && channelHistory.length === channelCount;
+// Keeps channel labels, mapping and window length in step with daemon state
+// without interrupting the live frame stream.
+export const configureLivePlot = (config: LivePlotConfig): void => {
+  const channelCount = config.labels.length;
+  const continuingDevice = activePath === config.path && channelHistory.length === channelCount;
   if (!continuingDevice) {
-    activePath = input.path;
+    activePath = config.path;
     channelHistory = Array.from({ length: channelCount }, () => []);
   } else {
     for (let channel = 0; channel < channelCount; channel += 1) {
-      if (mapping[channel] !== input.mapping[channel]) channelHistory[channel] = [];
+      if (mapping[channel] !== config.mapping[channel]) channelHistory[channel] = [];
     }
   }
+  labels = config.labels;
+  mapping = config.mapping;
+  windowSeconds = Math.max(1, config.windowSeconds);
+  render(channelHistory.every((points) => points.length === 0));
+};
 
-  labels = input.labels;
-  mapping = input.mapping;
-  windowSeconds = Math.max(1, input.windowSeconds);
+export const ingestLiveFrame = (values: ReadonlyArray<number> | null): void => {
+  const channelCount = Math.max(labels.length, values?.length ?? 0);
+  while (channelHistory.length < channelCount) channelHistory.push([]);
+
   const at = Date.now() / 1000;
   const cutoff = at - windowSeconds - 1;
 
-  if (input.values !== null) {
+  if (values !== null) {
     for (let channel = 0; channel < channelCount; channel += 1) {
-      const value = input.values[channel];
+      const value = values[channel];
       if (value === undefined || !Number.isFinite(value)) continue;
       channelHistory[channel]?.push({ time: at, value });
     }
@@ -121,7 +128,7 @@ export const ingestLiveFrame = (input: LiveFrameInput): void => {
     if (firstVisible > 0) points.splice(0, firstVisible);
   }
 
-  render(input.values === null);
+  render(values === null);
 };
 
 export const resetLivePlot = (): void => {

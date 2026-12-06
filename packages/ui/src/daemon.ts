@@ -8,6 +8,7 @@ import type {
 } from "@vscope/shared";
 import { Option, Schema, SchemaTransformation } from "effect";
 import { AsyncResult } from "effect/reactivity";
+import { Validation } from "effect/ui";
 
 import type { LinkStatus } from "./client.ts";
 import {
@@ -115,3 +116,9 @@ export const numberText = <S extends Schema.Codec<number, number>>(to: S) =>
     Schema.decodeTo(Schema.Finite, SchemaTransformation.numberFromString),
     Schema.decodeTo(to),
   );
+
+export const schemaField = (
+  schema: Schema.Codec<unknown, string>,
+  required: string,
+  invalid: string,
+) => ({ required, rules: [Validation.Rule.fromSchema(schema, invalid)] });

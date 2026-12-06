@@ -2,15 +2,15 @@ import { PersistentId, SnapshotRecord } from "@vscope/shared";
 import { Layer, Schema } from "effect";
 import { Command, Component, UiSchema, UiStruct } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { AlertDialog, Dialog, ToastProvider } from "effect/ui/kit";
+import { AlertDialog } from "effect/ui/kit";
 
-import { RuntimeClientLive, runtimeCall } from "../client.ts";
+import { rpcCommand } from "../client.ts";
 import { formatDate, formatNumber, latest, snapshotIndex } from "../daemon.ts";
 import { SnapshotIndex } from "../queries.ts";
 import { snapshotsHref } from "../route.ts";
 import { snapshotsCompatible } from "../snapshotplot.ts";
 import { appStyles, sx } from "../styles.ts";
-import { Button, ButtonLabel, DockTrigger, LinkButton, failureToast } from "../widgets.ts";
+import { Button, ButtonLabel, DockTrigger, LinkButton, StyledDialog } from "../widgets.ts";
 
 export const SnapshotsControlMessage = UiSchema.TaggedEnum({
   RequestedOpen: {},
@@ -20,34 +20,30 @@ export const SnapshotsControlMessage = UiSchema.TaggedEnum({
   ClickedDelete: { id: PersistentId },
   RequestedCloseDelete: {},
   ConfirmedDelete: { id: PersistentId },
-  FailedDelete: { reason: Schema.String },
-  FailedFavorite: { reason: Schema.String },
 });
 type SnapshotsControlMessage = typeof SnapshotsControlMessage.Type;
 
-const Result = Schema.Union([SnapshotsControlMessage, Component.Noop]);
-
-// The capture leaves the list at once; the index stream confirms it.
 export class DeleteSnapshot extends Command.Service<DeleteSnapshot>()("vscope/DeleteSnapshot", {
   args: { id: PersistentId },
-  success: Result,
   optimistic: ({ id }) => [
     SnapshotIndex.patch({}, (index) => index.filter((record) => record.id !== id)),
   ],
 }) {
   static readonly layer = this.toLayer(
-    runtimeCall(
-      (rpc, { id }: { readonly id: PersistentId }) => rpc["snapshots.delete"]({ id }),
-      (reason): SnapshotsControlMessage => SnapshotsControlMessage.FailedDelete({ reason }),
-    ),
+    rpcCommand((rpc, { id }: { readonly id: PersistentId }) => rpc["snapshots.delete"]({ id }), {
+      id: "delete-snapshot",
+      title: "Snapshot not deleted",
+    }),
   );
 }
 
+// Queued per snapshot id so rapid toggles stay ordered without blocking other rows.
 export class SetSnapshotFavorite extends Command.Service<SetSnapshotFavorite>()(
   "vscope/SetSnapshotFavorite",
   {
     args: { id: PersistentId, favorite: Schema.Boolean },
-    success: Result,
+    mode: "queue",
+    group: ["id"],
     optimistic: ({ id, favorite }) => [
       SnapshotIndex.patch({}, (index) =>
         index.map((record) =>
@@ -58,10 +54,10 @@ export class SetSnapshotFavorite extends Command.Service<SetSnapshotFavorite>()(
   },
 ) {
   static readonly layer = this.toLayer(
-    runtimeCall(
+    rpcCommand(
       (rpc, payload: { readonly id: PersistentId; readonly favorite: boolean }) =>
         rpc["snapshots.favorite"](payload),
-      (reason): SnapshotsControlMessage => SnapshotsControlMessage.FailedFavorite({ reason }),
+      { id: "favorite-snapshot", title: "Favourite not saved" },
     ),
   );
 }
@@ -75,25 +71,18 @@ const Model = Schema.Struct({
 });
 type Model = typeof Model.Type;
 
-// What the view and update read: the picks and the pending delete, limited to
-// captures the index still holds.
-const live = (model: Model, index: ReadonlyArray<SnapshotRecord>) => {
-  const known = (id: PersistentId) => index.some((record) => record.id === id);
-  return {
-    compare: model.compare.filter(known),
-    deleting: index.find((record) => record.id === model.deleting) ?? null,
-  };
-};
+const live = (model: Model, index: ReadonlyArray<SnapshotRecord>) => ({
+  compare: model.compare.filter((id) => index.some((record) => record.id === id)),
+  deleting: index.find((record) => record.id === model.deleting) ?? null,
+});
 
-// The saved captures: favourite, delete, view one, or pick compatible ones
-// to compare.
 export const SnapshotsControlNoDeps = Html.component({
   name: "SnapshotsControl",
   model: Model,
   message: SnapshotsControlMessage,
   queries: { snapshots: snapshotIndex },
   // The comparison picks are the user's; the dialogs are transient.
-  restore: (model) => UiStruct.evolve(model, { open: () => false, deleting: () => null }),
+  restore: (model) => UiStruct.evolve(model, { open: false, deleting: null }),
 }).make({
   init: () => ({ open: false, compare: [], deleting: null }),
   update: {
@@ -107,7 +96,6 @@ export const SnapshotsControlNoDeps = Html.component({
       }
       const anchor = index.find((record) => record.id === compare[0]);
       const record = index.find((entry) => entry.id === id);
-      // The view disables incompatible rows; this only holds the invariant.
       if (record === undefined || (anchor !== undefined && !snapshotsCompatible(anchor, record))) {
         return $.model;
       }
@@ -121,96 +109,80 @@ export const SnapshotsControlNoDeps = Html.component({
         deleting: null,
         compare: (compare) => compare.filter((entry) => entry !== id),
       }).run(DeleteSnapshot.make({ id })),
-    FailedDelete: ($, { reason }) =>
-      $.send(ToastProvider, failureToast("delete-snapshot", "Snapshot not deleted", reason)),
-    FailedFavorite: ($, { reason }) =>
-      $.send(ToastProvider, failureToast("favorite-snapshot", "Favourite not saved", reason)),
   },
   view: (h, model) => {
     const index = latest(h.queries.snapshots, []);
     const { compare, deleting } = live(model, index);
     const anchor = index.find((record) => record.id === compare[0]);
     return h.div(
-      Dialog(h, {
+      StyledDialog(h, {
         key: "list",
-        props: { open: model.open },
-        onEmit: {
-          RequestedOpen: () => SnapshotsControlMessage.RequestedOpen(),
-          RequestedClose: () => SnapshotsControlMessage.RequestedClose(),
-          Settled: () => undefined,
-        },
-        view: (dialog) =>
-          h.div(
-            dialog
-              .trigger(DockTrigger(h, model.open, "snapshots"))
-              .children(ButtonLabel(h, "Snapshots")),
-            dialog.portal(h.div)?.children(
-              dialog.backdrop(sx(h.div, appStyles.backdrop)),
-              dialog.viewport(h.div).children(
-                dialog.popup(sx(h.div, appStyles.dialog)).children(
-                  sx(h.div, appStyles.dialogHeader).children(
-                    h.div(
-                      dialog.title(sx(h.h2, appStyles.dialogTitle)).children("Snapshots"),
-                      dialog
-                        .description(sx(h.p, appStyles.helperText))
-                        .children(
-                          "Saved high-resolution captures · comparisons require matching timing and channel labels",
-                        ),
-                    ),
-                    sx(h.div, appStyles.cluster).children(
-                      compare.length >= 2
-                        ? LinkButton(h, snapshotsHref(compare), {
-                            primary: true,
-                            small: true,
-                          }).children(`Compare (${compare.length})`)
-                        : null,
-                      dialog.close(Button(h, { small: true })).children(ButtonLabel(h, "Close")),
-                    ),
-                  ),
-                  sx(h.div, appStyles.tableWrap).children(
-                    sx(h.table, appStyles.table).children(
-                      h.thead(
-                        h.tr(
-                          [
-                            "",
-                            "Name",
-                            "Device",
-                            "Channels",
-                            "Samples",
-                            "Duration",
-                            "Created",
-                            "Actions",
-                          ].map((label) =>
-                            sx(
-                              h.th,
-                              appStyles.tableHead,
-                              label === "Actions" && appStyles.tableActions,
-                            ).children(label),
-                          ),
-                        ),
-                      ),
-                      h.tbody(
-                        index.length === 0
-                          ? h.tr(
-                              sx(h.td.attr("colspan", "8"), appStyles.tableEmpty).children(
-                                "No saved snapshots.",
-                              ),
-                            )
-                          : index.map((snapshot) =>
-                              viewRow(h, snapshot, {
-                                selected: compare.includes(snapshot.id),
-                                compatible:
-                                  anchor === undefined || snapshotsCompatible(anchor, snapshot),
-                                busy: h.isRunning(SetSnapshotFavorite),
-                              }),
-                            ),
-                      ),
-                    ),
+        open: model.open,
+        onOpen: () => SnapshotsControlMessage.RequestedOpen(),
+        onClose: () => SnapshotsControlMessage.RequestedClose(),
+        trigger: (dialog) =>
+          dialog
+            .trigger(DockTrigger(h, model.open, "snapshots"))
+            .children(ButtonLabel(h, "Snapshots")),
+        content: (dialog) => [
+          sx(h.div, appStyles.dialogHeader).children(
+            h.div(
+              dialog.title(sx(h.h2, appStyles.dialogTitle)).children("Snapshots"),
+              dialog
+                .description(sx(h.p, appStyles.helperText))
+                .children(
+                  "Saved high-resolution captures · comparisons require matching timing and channel labels",
+                ),
+            ),
+            sx(h.div, appStyles.cluster).children(
+              compare.length >= 2
+                ? LinkButton(h, snapshotsHref(compare), {
+                    primary: true,
+                    small: true,
+                  }).children(`Compare (${compare.length})`)
+                : null,
+              dialog.close(Button(h, { small: true })).children(ButtonLabel(h, "Close")),
+            ),
+          ),
+          sx(h.div, appStyles.tableWrap).children(
+            sx(h.table, appStyles.table).children(
+              h.thead(
+                h.tr(
+                  [
+                    "",
+                    "Name",
+                    "Device",
+                    "Channels",
+                    "Samples",
+                    "Duration",
+                    "Created",
+                    "Actions",
+                  ].map((label) =>
+                    sx(
+                      h.th,
+                      appStyles.tableHead,
+                      label === "Actions" && appStyles.tableActions,
+                    ).children(label),
                   ),
                 ),
               ),
+              h.tbody(
+                index.length === 0
+                  ? h.tr(
+                      sx(h.td.attr("colspan", "8"), appStyles.tableEmpty).children(
+                        "No saved snapshots.",
+                      ),
+                    )
+                  : index.map((snapshot) =>
+                      viewRow(h, snapshot, {
+                        selected: compare.includes(snapshot.id),
+                        compatible: anchor === undefined || snapshotsCompatible(anchor, snapshot),
+                      }),
+                    ),
+              ),
             ),
           ),
+        ],
       }),
       AlertDialog(h, {
         key: "delete",
@@ -275,7 +247,7 @@ const BinIcon = (h: H) =>
 const viewRow = (
   h: H,
   snapshot: SnapshotRecord,
-  state: { readonly selected: boolean; readonly compatible: boolean; readonly busy: boolean },
+  state: { readonly selected: boolean; readonly compatible: boolean },
 ) => {
   const compatible = state.selected || state.compatible;
   const favoriteLabel = snapshot.favorite
@@ -306,7 +278,6 @@ const viewRow = (
       sx(h.div, appStyles.cluster, appStyles.tableActionsCluster).children(
         LinkButton(h, snapshotsHref([snapshot.id]), { small: true }).children("View"),
         sx(Button(h, { small: true }), appStyles.iconButton, snapshot.favorite && appStyles.starred)
-          .disabled(state.busy)
           .attr("aria-label", favoriteLabel)
           .attr("aria-pressed", snapshot.favorite ? "true" : "false")
           .attr("title", favoriteLabel)
@@ -329,9 +300,5 @@ const viewRow = (
 };
 
 export const SnapshotsControl = SnapshotsControlNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(DeleteSnapshot.layer, SetSnapshotFavorite.layer, SnapshotIndex.layer).pipe(
-      Layer.provide(RuntimeClientLive),
-    ),
-  ),
+  Component.provide(Layer.mergeAll(DeleteSnapshot.layer, SetSnapshotFavorite.layer)),
 );

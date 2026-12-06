@@ -3,24 +3,22 @@ import { RuntimePortInfo } from "@vscope/shared";
 import { Effect, Exit, Layer, Option, Queue, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { TestClock } from "effect/testing";
-import { Query } from "effect/ui";
+import { Component, Query } from "effect/ui";
+import { Toaster } from "effect/ui/kit";
 import { TestQuery } from "effect/ui/testing";
 
-import { RuntimeConnection } from "./client.ts";
-import {
-  RuntimeLink,
-  SerialPorts,
-  SnapshotSamples,
-  SnapshotSamplesFailed,
-  followFacet,
-} from "./queries.ts";
+import { RuntimeConnection, runWithToast } from "./client.ts";
+import { RuntimeLink, SerialPorts, SnapshotSamples, followFacet } from "./queries.ts";
+import { SnapshotSamplesError } from "./snapshotplot.ts";
 
 // Lets every fiber the cache forked run to its next wait.
 const settle = Effect.forEach(Array.from({ length: 20 }), () => Effect.yieldNow, {
   discard: true,
 });
 
-class LinkLost extends Schema.TaggedError<LinkLost>()("LinkLost", {}) {}
+class LinkLost extends Schema.TaggedError<LinkLost>()("LinkLost", {
+  message: Schema.optional(Schema.String),
+}) {}
 
 describe("@vscope/ui queries", () => {
   it.effect(
@@ -31,7 +29,7 @@ describe("@vscope/ui queries", () => {
         let opens = 0;
 
         class Facet extends Query.StreamService<Facet>()("test/Facet", {
-          success: Schema.Number,
+          success: Schema.Finite,
         }) {}
 
         // The first stream fails after one value, as a dropped socket does; the
@@ -168,9 +166,42 @@ describe("@vscope/ui queries", () => {
         }).pipe(Effect.exit);
         expect(Exit.isFailure(failed)).toBe(true);
         expect(Exit.findErrorOption(failed)).toEqual(
-          Option.some(new SnapshotSamplesFailed({ reason: "Sample download failed (500)." })),
+          Option.some(new SnapshotSamplesError({ reason: "Sample download failed (500)." })),
         );
       }).pipe(Effect.provide(Layer.merge(SnapshotSamples.layer, Query.layer())));
     }),
+  );
+
+  it.effect("posts an error toast and returns noop on command failure, or onSuccess when ok", () =>
+    Effect.gen(function* () {
+      const ok = yield* runWithToast(
+        Effect.succeed("done"),
+        { id: "save", title: "Not saved" },
+        () => "saved",
+      );
+      expect(ok).toBe("saved");
+
+      const failed = yield* runWithToast(
+        Effect.fail(new LinkLost({ message: "disk full" })),
+        { id: "save", title: "Not saved" },
+        () => "saved",
+      );
+      expect(failed).toEqual(Component.noop);
+
+      const toaster = yield* Toaster;
+      const posted = yield* toaster.requests.pipe(Stream.take(1), Stream.runCollect);
+      expect(posted).toEqual([
+        {
+          _tag: "RequestedAdd",
+          toast: {
+            id: "save",
+            title: "Not saved",
+            description: "disk full",
+            type: "error",
+            priority: "high",
+          },
+        },
+      ]);
+    }).pipe(Effect.provide(Toaster.layer)),
   );
 });

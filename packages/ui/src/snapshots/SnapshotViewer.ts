@@ -1,13 +1,12 @@
 import type { SnapshotRecord } from "@vscope/shared";
-import { Effect, Layer, Option, Schema, Stream } from "effect";
+import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Component, Mount, Subscription } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { RuntimeClientLive } from "../client.ts";
 import { latest, snapshotIndex } from "../daemon.ts";
 import { channelColor } from "../liveplot.ts";
-import { SnapshotIndex, SnapshotSamples } from "../queries.ts";
+import { SnapshotSamples } from "../queries.ts";
 import { liveHref } from "../route.ts";
 import {
   acquireSnapshotPlot,
@@ -18,7 +17,7 @@ import {
   type SnapshotViewEntry,
 } from "../snapshotplot.ts";
 import { appStyles, sx } from "../styles.ts";
-import { Brand } from "../widgets.ts";
+import { Brand, LinkButton } from "../widgets.ts";
 
 export const AttachSnapshotPlot = Mount.make(
   "AttachSnapshotPlot",
@@ -31,7 +30,6 @@ export const AttachSnapshotPlot = Mount.make(
 
 type SamplesResults = Component.KeyedResults<typeof SnapshotSamples>;
 
-// The captures the route names, as the index knows them, in route order.
 const viewedRecords = (ids: ReadonlyArray<string>, index: ReadonlyArray<SnapshotRecord>) =>
   ids.flatMap((id) => {
     const record = index.find((entry) => entry.id === id);
@@ -68,15 +66,14 @@ const viewEntries = (
     };
   });
 
-// A view entry's key leaves out the decoded samples, which never change once
-// loaded: only whether each has arrived.
+// Keyed without the decoded sample arrays (immutable once loaded): only
+// whether each capture has arrived.
 const viewKey = (entries: ReadonlyArray<SnapshotViewEntry>): string =>
   JSON.stringify(entries.map(({ samples, ...entry }) => ({ ...entry, loaded: samples !== null })));
 
-// The captures a `/snapshots?ids=` route names, drawn on shared axes. Only
-// captures the index lists are downloaded, with the timing it reports; a
-// capture deleted while open leaves the view.
-export const SnapshotViewerNoDeps = Html.component({
+// Captures named by `/snapshots?ids=`, drawn on shared axes. Queries come from
+// the root App's DaemonLive layer.
+export const SnapshotViewer = Html.component({
   name: "SnapshotViewer",
   props: Schema.Struct({ ids: Schema.Array(Schema.String) }),
   model: Schema.Null,
@@ -94,8 +91,6 @@ export const SnapshotViewerNoDeps = Html.component({
 }).make({
   init: () => null,
   update: ($) => $.model,
-  // The plots draw from the snapshotplot store; this keeps it in step with
-  // the captures shown and the samples that have arrived.
   subscriptions: ({ props, queries }) => {
     const records = viewedRecords(props.ids, latest(queries.snapshots, []));
     const entries = viewEntries(partitionByCompatibility(records).compatible, queries.samples);
@@ -110,8 +105,6 @@ export const SnapshotViewerNoDeps = Html.component({
     const indexKnown = Option.isSome(AsyncResult.value(h.queries.snapshots));
     const index = latest(h.queries.snapshots, []);
     const records = viewedRecords(ids, index);
-    // A route can name captures the picker would have refused, so the viewer
-    // draws only the set that shares the leading capture's axis and labels.
     const { compatible, incompatible } = partitionByCompatibility(records);
     const channelCount = compatible.reduce(
       (max, record) => Math.max(max, record.sample.channelCount),
@@ -153,13 +146,7 @@ export const SnapshotViewerNoDeps = Html.component({
         sx(h.span, appStyles.miniStatus).children(
           compatible.map((record) => record.label).join(" · "),
         ),
-        sx(
-          h.a.attr("href", liveHref()),
-          appStyles.controlShape,
-          appStyles.btn,
-          appStyles.btnSmall,
-          appStyles.linkBtn,
-        ).children("Live scope"),
+        LinkButton(h, liveHref(), { small: true, newTab: false }).children("Live scope"),
       ),
       sx(h.main, appStyles.body).children(
         sx(h.div, appStyles.screen).children(
@@ -194,11 +181,3 @@ export const SnapshotViewerNoDeps = Html.component({
     );
   },
 });
-
-export const SnapshotViewer = SnapshotViewerNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(SnapshotIndex.layer, SnapshotSamples.layer).pipe(
-      Layer.provide(RuntimeClientLive),
-    ),
-  ),
-);

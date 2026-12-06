@@ -8,25 +8,30 @@ import {
   Theme,
   type Settings,
 } from "@vscope/shared";
-import { Layer, Option, Schema } from "effect";
+import { Option, Schema } from "effect";
 import { Command, Component, UiSchema, Validation, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { Dialog, DialogDismissReason, ToastProvider } from "effect/ui/kit";
+import { DialogDismissReason } from "effect/ui/kit";
 
-import { RuntimeClientLive, runtimeCall } from "../client.ts";
-import { appOf, numberText, runtimeApp } from "../daemon.ts";
-import { RuntimeApp } from "../queries.ts";
+import { rpcAction } from "../client.ts";
+import { appOf, numberText, runtimeApp, schemaField } from "../daemon.ts";
 import { appStyles, sx } from "../styles.ts";
-import { Button, ButtonLabel, SelectField, TextField, failureToast } from "../widgets.ts";
-
-const Rule = Validation.Rule;
+import {
+  Button,
+  ButtonLabel,
+  SelectField,
+  StyledDialog,
+  TextField,
+  decodeSelect,
+  type DialogParts,
+} from "../widgets.ts";
 
 const RetentionText = Schema.Union([
   Schema.Literals(["never"]),
   numberText(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3650 }))),
 ]);
 
-const text = {
+const textSchemas = {
   baudRate: numberText(SerialConfig.fields.baudRate),
   stateHz: numberText(PollingSettings.fields.stateHz),
   frameHz: numberText(PollingSettings.fields.frameHz),
@@ -40,48 +45,39 @@ const text = {
 export const SettingsForm = Validation.make(
   {
     theme: { value: Theme },
-    bufferDurationSeconds: {
-      required: "Enter a buffer duration",
-      rules: [Rule.fromSchema(text.bufferDurationSeconds, "Between 1 and 3600 seconds")],
-    },
-    baudRate: {
-      required: "Enter a baud rate",
-      rules: [Rule.fromSchema(text.baudRate, "A positive integer")],
-    },
+    bufferDurationSeconds: schemaField(
+      textSchemas.bufferDurationSeconds,
+      "Enter a buffer duration",
+      "Between 1 and 3600 seconds",
+    ),
+    baudRate: schemaField(textSchemas.baudRate, "Enter a baud rate", "A positive integer"),
     dataBits: { value: SerialConfig.fields.dataBits },
     stopBits: { value: SerialConfig.fields.stopBits },
     parity: { value: SerialParity },
     dtr: { value: Schema.Boolean },
     rts: { value: Schema.Boolean },
-    stateHz: {
-      required: "Enter a state rate",
-      rules: [Rule.fromSchema(text.stateHz, "Between 0.1 and 50 Hz")],
-    },
-    frameHz: {
-      required: "Enter a frame rate",
-      rules: [Rule.fromSchema(text.frameHz, "Between 0.1 and 100 Hz")],
-    },
-    serialTimeoutMs: {
-      required: "Enter a timeout",
-      rules: [Rule.fromSchema(text.serialTimeoutMs, "A positive integer")],
-    },
-    retryAttempts: {
-      required: "Enter a retry count",
-      rules: [Rule.fromSchema(text.retryAttempts, "Zero or a positive integer")],
-    },
-    retentionDays: {
-      required: "Enter a retention",
-      rules: [Rule.fromSchema(text.retentionDays, "‘never’ or 1–3650 days")],
-    },
-    port: {
-      required: "Enter a port",
-      rules: [Rule.fromSchema(text.port, "Between 1 and 65535")],
-    },
+    stateHz: schemaField(textSchemas.stateHz, "Enter a state rate", "Between 0.1 and 50 Hz"),
+    frameHz: schemaField(textSchemas.frameHz, "Enter a frame rate", "Between 0.1 and 100 Hz"),
+    serialTimeoutMs: schemaField(
+      textSchemas.serialTimeoutMs,
+      "Enter a timeout",
+      "A positive integer",
+    ),
+    retryAttempts: schemaField(
+      textSchemas.retryAttempts,
+      "Enter a retry count",
+      "Zero or a positive integer",
+    ),
+    retentionDays: schemaField(
+      textSchemas.retentionDays,
+      "Enter a retention",
+      "‘never’ or 1–3650 days",
+    ),
+    port: schemaField(textSchemas.port, "Enter a port", "Between 1 and 65535"),
   },
   { mode: "onChange" },
 );
 type SettingsForm = typeof SettingsForm.State.Type;
-type SettingsValues = SettingsForm["values"];
 
 export const formFromSettings = (settings: Settings): SettingsForm =>
   SettingsForm.init({
@@ -101,11 +97,12 @@ export const formFromSettings = (settings: Settings): SettingsForm =>
     port: String(settings.network.port),
   });
 
-// The text fields decoded through the same schemas the rules check.
-const SettingsText = Schema.Struct(text);
+const decodeSettingsText = Schema.decodeUnknownOption(Schema.Struct(textSchemas));
 
-export const settingsPatch = (values: SettingsValues): Option.Option<RuntimeSettingsPatchRequest> =>
-  Option.map(Schema.decodeUnknownOption(SettingsText)(values), (parsed) =>
+export const settingsPatch = (
+  values: SettingsForm["values"],
+): Option.Option<RuntimeSettingsPatchRequest> =>
+  Option.map(decodeSettingsText(values), (parsed) =>
     RuntimeSettingsPatchRequest.make({
       theme: values.theme,
       defaultSerialConfig: {
@@ -151,7 +148,7 @@ export const SettingsControlMessage = UiSchema.TaggedEnum({
   ToggledDtr: {},
   ToggledRts: {},
   Submitted: {},
-  FailedPatch: { reason: Schema.String },
+  Applied: {},
 });
 type SettingsControlMessage = typeof SettingsControlMessage.Type;
 
@@ -160,34 +157,21 @@ export class PatchSettings extends Command.Service<PatchSettings>()("vscope/Patc
   success: Schema.Union([SettingsControlMessage, Component.Noop]),
 }) {
   static readonly layer = this.toLayer(
-    runtimeCall(
+    rpcAction(
       (rpc, { patch }: { readonly patch: RuntimeSettingsPatchRequest }) =>
         rpc["settings.patch"](patch),
-      (reason): SettingsControlMessage => SettingsControlMessage.FailedPatch({ reason }),
+      { id: "settings", title: "Settings weren't saved" },
+      () => SettingsControlMessage.Applied(),
     ),
   );
 }
 
-// Select values arrive as text; anything that doesn't decode sends nothing.
-const decodeSelect = <A>(
-  schema: Schema.Codec<A, string>,
-  to: (value: A) => SettingsControlMessage,
-) => {
-  const decode = Schema.decodeOption(schema);
-  return (value: string) => Option.getOrUndefined(Option.map(decode(value), to));
-};
 const numberSelect = <S extends Schema.Codec<number, number>>(to: S) =>
-  Schema.NumberFromString.pipe(Schema.decodeTo(to));
-
-const Model = Schema.Struct({
-  // The form exists only while the dialog is open, seeded from the daemon's
-  // settings when it opens. A pushed settings change never touches it.
-  form: Schema.NullOr(SettingsForm.State),
-});
+  Schema.FiniteFromString.pipe(Schema.decodeTo(to));
 
 export const SettingsControlNoDeps = Html.component({
   name: "SettingsControl",
-  model: Model,
+  model: Schema.Struct({ form: Schema.NullOr(SettingsForm.State) }),
   message: SettingsControlMessage,
   queries: { app: runtimeApp },
   restore: false,
@@ -219,54 +203,45 @@ export const SettingsControlNoDeps = Html.component({
         const submitted = SettingsForm.submit(form);
         return Option.match(Option.flatMap(SettingsForm.validate(submitted).value, settingsPatch), {
           onNone: () => ({ form: submitted }),
-          onSome: (patch) => $.set({ form: null }).run(PatchSettings.make({ patch })),
+          // Keep the dialog open until Applied so a failed RPC never loses edits.
+          onSome: (patch) => $.set({ form: submitted }).run(PatchSettings.make({ patch })),
         });
       },
-      FailedPatch: ({ reason }) =>
-        $.send(ToastProvider, failureToast("settings", "Settings weren't saved", reason)),
+      Applied: () => ({ form: null }),
     });
   },
   view: (h, model) =>
-    Dialog(h, {
-      props: { open: model.form !== null },
-      onEmit: {
-        RequestedOpen: () => SettingsControlMessage.RequestedOpen(),
-        RequestedClose: ({ reason }) => SettingsControlMessage.RequestedClose({ reason }),
-        Settled: () => undefined,
-      },
-      view: (dialog) =>
-        h.div(
-          dialog
-            .trigger(
-              sx(
-                h.button,
-                appStyles.controlShape,
-                appStyles.btn,
-                model.form !== null && appStyles.btnActive,
-              ),
-            )
-            .disabled(appOf(h.queries.app) === null)
-            .children("Settings"),
-          model.form === null
-            ? null
-            : dialog.portal(h.div)?.children(
-                dialog.backdrop(sx(h.div, appStyles.backdrop)),
-                dialog.viewport(h.div).children(
-                  dialog.popup(sx(h.div, appStyles.dialog)).children(
-                    sx(h.form.attr("novalidate", ""), appStyles.dialogForm)
-                      .on("submit", SettingsControlMessage.Submitted(), { preventDefault: true })
-                      .children(viewForm(h, dialog, model.form, h.isRunning(PatchSettings))),
-                  ),
-                ),
-              ),
-        ),
+    StyledDialog(h, {
+      open: model.form !== null,
+      onOpen: () => SettingsControlMessage.RequestedOpen(),
+      onClose: (reason) => SettingsControlMessage.RequestedClose({ reason }),
+      trigger: (dialog) =>
+        dialog
+          .trigger(
+            sx(
+              h.button,
+              appStyles.controlShape,
+              appStyles.btn,
+              model.form !== null && appStyles.btnActive,
+            ),
+          )
+          .disabled(appOf(h.queries.app) === null)
+          .children("Settings"),
+      content: (dialog) =>
+        model.form === null
+          ? null
+          : sx(h.form.attr("novalidate", ""), appStyles.dialogForm)
+              .on("submit", SettingsControlMessage.Submitted(), { preventDefault: true })
+              .children(viewForm(h, dialog, model.form, h.isRunning(PatchSettings))),
     }),
 });
 
-type H = Html.H<SettingsControlMessage>;
-type DialogParts = Parameters<NonNullable<Parameters<typeof Dialog>[1]["view"]>>[0];
-
-const viewForm = (h: H, dialog: DialogParts, form: SettingsForm, saving: boolean) => {
+const viewForm = (
+  h: Html.H<SettingsControlMessage>,
+  dialog: DialogParts,
+  form: SettingsForm,
+  saving: boolean,
+) => {
   const { fields } = SettingsForm.validate(form);
   const textField = (name: TextFieldName, label: string, type: "number" | "text" = "number") => {
     const field = fields[name];
@@ -305,7 +280,7 @@ const viewForm = (h: H, dialog: DialogParts, form: SettingsForm, saving: boolean
         Button(h, { variant: "primary", small: true })
           .attr("type", "submit")
           .disabled(saving)
-          .children(ButtonLabel(h, "Apply")),
+          .children(ButtonLabel(h, saving ? "Applying…" : "Apply")),
       ),
     ),
     sx(h.div, appStyles.settingsGrid).children(
@@ -387,8 +362,4 @@ const viewForm = (h: H, dialog: DialogParts, form: SettingsForm, saving: boolean
   ];
 };
 
-export const SettingsControl = SettingsControlNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(PatchSettings.layer, RuntimeApp.layer).pipe(Layer.provide(RuntimeClientLive)),
-  ),
-);
+export const SettingsControl = SettingsControlNoDeps.pipe(Component.provide(PatchSettings.layer));

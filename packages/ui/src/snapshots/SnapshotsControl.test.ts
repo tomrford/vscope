@@ -2,7 +2,6 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { Component } from "effect/ui";
 import { Story } from "effect/ui/testing";
-import { vi } from "vitest";
 
 import { snapshot } from "../testFixtures.ts";
 import {
@@ -11,16 +10,6 @@ import {
   SnapshotsControlMessage,
   SnapshotsControlNoDeps,
 } from "./SnapshotsControl.ts";
-
-// Tests run without the StyleX compiler, whose runtime refuses to run
-// uncompiled. Class names don't matter to what a test asserts.
-vi.mock("@stylexjs/stylex", () => ({
-  create: (styles: object) => styles,
-  defineVars: (vars: object) => vars,
-  createTheme: () => ({}),
-  keyframes: () => "keyframes",
-  props: () => ({ className: "" }),
-}));
 
 const first = snapshot("first");
 const compatible = snapshot("compatible");
@@ -67,7 +56,6 @@ describe("SnapshotsControl", () => {
         .expectExact(DeleteSnapshot.make({ id: first.id }));
       expect(s.model.deleting).toBeNull();
       expect(s.model.compare).toEqual([]);
-      // An optimistic patch hides it until the index confirms.
       expect(s.pending[0]?.command.optimistic).toHaveLength(1);
       s.resolve(DeleteSnapshot, Component.noop);
 
@@ -87,7 +75,6 @@ describe("SnapshotsControl", () => {
         .send(SnapshotsControlMessage.ToggledCompare({ id: compatible.id }))
         .send(SnapshotsControlMessage.ClickedDelete({ id: compatible.id }))
         .loaded("snapshots", [first])
-        // Picking again starts from what is still there.
         .send(SnapshotsControlMessage.ToggledCompare({ id: first.id }));
       expect(s.model.compare).toEqual([]);
     }),

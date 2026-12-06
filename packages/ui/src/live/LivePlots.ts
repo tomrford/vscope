@@ -1,8 +1,8 @@
-import { Effect, Layer, Schema, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { Component, Mount, Subscription } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { RuntimeClient, RuntimeClientLive } from "../client.ts";
+import { RuntimeClient } from "../client.ts";
 import {
   activeDevice,
   appOf,
@@ -15,11 +15,13 @@ import {
 import {
   acquireLivePlot,
   channelColor,
+  configureLivePlot,
   ingestLiveFrame,
   releaseLivePlot,
   resetLivePlot,
+  type LivePlotConfig,
 } from "../liveplot.ts";
-import { ActiveDevice, DeviceConfig, RuntimeApp, followFacet } from "../queries.ts";
+import { followFacet } from "../queries.ts";
 import { appStyles, sx } from "../styles.ts";
 
 // Each canvas is drawn by a liveplot engine, not from the Model: the mount
@@ -33,30 +35,20 @@ export const AttachLivePlot = Mount.make(
     ),
 );
 
-interface FrameTarget {
-  readonly path: string;
-  readonly labels: ReadonlyArray<string>;
-  readonly mapping: ReadonlyArray<number>;
-  readonly windowSeconds: number;
-}
-
 // Frames go straight from the RPC stream into the plot store; nothing passes
-// through the Model. The stream reopens by itself after a lost link or a lost
-// device, so the trace resumes without the component noticing.
-const streamFrames = (target: FrameTarget) =>
-  Stream.unwrap(
-    RuntimeClient.pipe(
-      Effect.map((rpc) =>
-        followFacet(Stream.suspend(() => rpc["device.frames"]())).pipe(
-          Stream.tap((frame) =>
-            Effect.sync(() => ingestLiveFrame({ ...target, values: frame?.values ?? null })),
-          ),
-        ),
+// through the Model. Keyed only by device path so changing labels, channel map
+// or buffer window never tears down the stream.
+const streamFrames = Stream.unwrap(
+  RuntimeClient.pipe(
+    Effect.map((rpc) =>
+      followFacet(Stream.suspend(() => rpc["device.frames"]())).pipe(
+        Stream.tap((frame) => Effect.sync(() => ingestLiveFrame(frame?.values ?? null))),
       ),
     ),
-  ).pipe(Stream.drain);
+  ),
+).pipe(Stream.drain);
 
-export const LivePlotsNoDeps = Html.component({
+export const LivePlots = Html.component({
   name: "LivePlots",
   model: Schema.Null,
   message: Schema.Never,
@@ -65,8 +57,6 @@ export const LivePlotsNoDeps = Html.component({
 }).make({
   init: () => null,
   update: ($) => $.model,
-  // While a device is connected (as last reported: a lost link keeps the
-  // trace on screen while the stream reopens), stream its frames.
   subscriptions: ({ queries }) => {
     const device = latest(queries.activeDevice, null);
     if (device === null || !device.connected) {
@@ -74,7 +64,7 @@ export const LivePlotsNoDeps = Html.component({
     }
     const channelMap = configOf(queries.config)?.channelMap ?? [];
     const channelCount = device.info?.channelCount ?? channelMap.length;
-    const target: FrameTarget = {
+    const plotConfig: LivePlotConfig = {
       path: device.path,
       labels: Array.from({ length: channelCount }, (_, channel) => {
         const variable = channelMap[channel];
@@ -85,7 +75,12 @@ export const LivePlotsNoDeps = Html.component({
       mapping: Array.from({ length: channelCount }, (_, channel) => channelMap[channel] ?? -1),
       windowSeconds: appOf(queries.app)?.settings.liveView.bufferDurationSeconds ?? 30,
     };
-    return [Subscription.make("frames", JSON.stringify(target), () => streamFrames(target))];
+    return [
+      Subscription.make("plotConfig", JSON.stringify(plotConfig), () =>
+        Stream.fromEffectDrain(Effect.sync(() => configureLivePlot(plotConfig))),
+      ),
+      Subscription.make("frames", device.path, () => streamFrames),
+    ];
   },
   view: (h) => {
     const device = latest(h.queries.activeDevice, null);
@@ -115,11 +110,3 @@ export const LivePlotsNoDeps = Html.component({
     );
   },
 });
-
-export const LivePlots = LivePlotsNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(ActiveDevice.layer, DeviceConfig.layer, RuntimeApp.layer).pipe(
-      Layer.provideMerge(RuntimeClientLive),
-    ),
-  ),
-);

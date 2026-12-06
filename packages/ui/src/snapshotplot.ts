@@ -20,10 +20,10 @@ import { channelColor } from "./liveplot.ts";
 export const LoadedSamples = Schema.Struct({
   channels: Schema.mutable(
     Schema.Array(
-      Schema.mutable(Schema.Array(Schema.Struct({ time: Schema.Number, value: Schema.Number }))),
+      Schema.mutable(Schema.Array(Schema.Struct({ time: Schema.Finite, value: Schema.Finite }))),
     ),
   ),
-  durationSeconds: Schema.Number,
+  durationSeconds: Schema.Finite,
 });
 export type LoadedSamples = Schema.Schema.Type<typeof LoadedSamples>;
 
@@ -138,7 +138,10 @@ export const setSnapshotPlotTheme = (nextTheme: Exclude<Theme, "system">): void 
 
 // --- sample loading -----------------------------------------------------
 
-export class SnapshotSamplesError extends Error {}
+export class SnapshotSamplesError extends Schema.TaggedError<SnapshotSamplesError>()(
+  "SnapshotSamplesError",
+  { reason: Schema.String },
+) {}
 
 const decodeSamples = (
   buffer: ArrayBuffer,
@@ -169,7 +172,7 @@ const decodeSamples = (
 const headerInt = (response: Response, name: string): number => {
   const value = Number(response.headers.get(name));
   if (!Number.isInteger(value) || value < 0) {
-    throw new SnapshotSamplesError(`Missing or invalid ${name} header.`);
+    throw new SnapshotSamplesError({ reason: `Missing or invalid ${name} header.` });
   }
   return value;
 };
@@ -186,16 +189,16 @@ export const loadSnapshotSamples = Effect.fn("SnapshotSamples.load")(function* (
         { signal },
       );
       if (!response.ok) {
-        throw new SnapshotSamplesError(`Sample download failed (${response.status}).`);
+        throw new SnapshotSamplesError({ reason: `Sample download failed (${response.status}).` });
       }
       const channelCount = headerInt(response, "x-vscope-channel-count");
       const sampleCount = headerInt(response, "x-vscope-sample-count");
       const buffer = await response.arrayBuffer();
       const expected = channelCount * sampleCount * Float32Array.BYTES_PER_ELEMENT;
       if (buffer.byteLength !== expected) {
-        throw new SnapshotSamplesError(
-          `Expected ${expected} sample bytes, received ${buffer.byteLength}.`,
-        );
+        throw new SnapshotSamplesError({
+          reason: `Expected ${expected} sample bytes, received ${buffer.byteLength}.`,
+        });
       }
       return decodeSamples(
         buffer,
@@ -208,7 +211,9 @@ export const loadSnapshotSamples = Effect.fn("SnapshotSamples.load")(function* (
     catch: (cause) =>
       cause instanceof SnapshotSamplesError
         ? cause
-        : new SnapshotSamplesError(cause instanceof Error ? cause.message : String(cause)),
+        : new SnapshotSamplesError({
+            reason: cause instanceof Error ? cause.message : String(cause),
+          }),
   });
 });
 

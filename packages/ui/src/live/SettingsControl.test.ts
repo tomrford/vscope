@@ -1,13 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
-import { DEFAULT_SETTINGS, RuntimeSettingsPatchRequest } from "@vscope/shared";
+import { DEFAULT_SETTINGS, RuntimeSettingsPatchRequest, Settings } from "@vscope/shared";
 import { Effect, Option } from "effect";
+import { Component } from "effect/ui";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
-import { ToastProvider } from "effect/ui/kit";
 import { Locator, Story } from "effect/ui/testing";
-import { vi } from "vitest";
 
 import { runtimeApp } from "../testFixtures.ts";
-import { failureToast } from "../widgets.ts";
 import {
   PatchSettings,
   SettingsControlMessage,
@@ -16,16 +14,6 @@ import {
   formFromSettings,
   settingsPatch,
 } from "./SettingsControl.ts";
-
-// Tests run without the StyleX compiler, whose runtime refuses to run
-// uncompiled. Class names don't matter to what a test asserts.
-vi.mock("@stylexjs/stylex", () => ({
-  create: (styles: object) => styles,
-  defineVars: (vars: object) => vars,
-  createTheme: () => ({}),
-  keyframes: () => "keyframes",
-  props: () => ({ className: "" }),
-}));
 
 const story = () =>
   Story.make(SettingsControlNoDeps, {}).pipe(
@@ -41,12 +29,11 @@ describe("SettingsControl", () => {
 
       s.send(SettingsControlMessage.ChangedText({ name: "port", value: "6000" })).loaded(
         "app",
-        runtimeApp({ settings: { ...DEFAULT_SETTINGS, theme: "dark" } }),
+        runtimeApp({ settings: Settings.make({ ...DEFAULT_SETTINGS, theme: "dark" }) }),
       );
       expect(s.model.form?.values.port).toBe("6000");
       expect(s.model.form?.values.theme).toBe("system");
 
-      // A stray press outside keeps the edits; Escape closes.
       s.send(SettingsControlMessage.RequestedClose({ reason: "outside-press" }));
       expect(s.model.form).not.toBeNull();
       s.send(SettingsControlMessage.RequestedClose({ reason: "escape-key" }));
@@ -54,7 +41,7 @@ describe("SettingsControl", () => {
     }),
   );
 
-  it.effect("refuses an invalid form and applies a valid one in one call", () =>
+  it.effect("refuses an invalid form and keeps edits open until Applied", () =>
     Effect.gen(function* () {
       const s = yield* story();
       s.send(SettingsControlMessage.RequestedOpen())
@@ -68,7 +55,6 @@ describe("SettingsControl", () => {
       s.send(SettingsControlMessage.ChangedText({ name: "port", value: "6000" }))
         .send(SettingsControlMessage.Submitted())
         .expectExact(PatchSettings);
-      expect(s.model.form).toBeNull();
       const patch = s.pending[0]?.command.args;
       expect(patch).toEqual({
         patch: RuntimeSettingsPatchRequest.make({
@@ -80,10 +66,14 @@ describe("SettingsControl", () => {
           network: { port: 6000 },
         }),
       });
-      s.resolve(PatchSettings, SettingsControlMessage.FailedPatch({ reason: "disk full" })).sent(
-        ToastProvider,
-        failureToast("settings", "Settings weren't saved", "disk full"),
-      );
+      // Failure leaves the edited dialog open; Applied closes it.
+      s.resolve(PatchSettings, Component.noop);
+      expect(s.model.form?.values.port).toBe("6000");
+
+      s.send(SettingsControlMessage.Submitted())
+        .expectExact(PatchSettings)
+        .resolve(PatchSettings, SettingsControlMessage.Applied());
+      expect(s.model.form).toBeNull();
     }),
   );
 

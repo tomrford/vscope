@@ -1,4 +1,8 @@
+import type * as stylex from "@stylexjs/stylex";
+import { Option, Schema } from "effect";
+import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
+import { Dialog, type DialogDismissReason, Popover } from "effect/ui/kit";
 
 import { appStyles, sx } from "./styles.ts";
 
@@ -46,16 +50,21 @@ export const ButtonLabel = <M>(h: Html.H<M>, label: string) =>
 export const LinkButton = <M>(
   h: Html.H<M>,
   href: string,
-  options: { readonly primary?: boolean; readonly small?: boolean } = {},
-) =>
-  sx(
-    h.a.attr("href", href).attr("target", "_blank"),
+  options: { readonly primary?: boolean; readonly small?: boolean; readonly newTab?: boolean } = {},
+) => {
+  const link =
+    options.newTab === false
+      ? h.a.attr("href", href)
+      : h.a.attr("href", href).attr("target", "_blank");
+  return sx(
+    link,
     appStyles.controlShape,
     appStyles.btn,
     appStyles.linkBtn,
     options.small === true && appStyles.btnSmall,
     options.primary === true && appStyles.btnPrimary,
   );
+};
 
 export const PanelHeader = <M>(h: Html.H<M>, title: string, meta: string) =>
   sx(h.div, appStyles.popoverHeader).children(
@@ -70,7 +79,6 @@ export const TextField = <M>(
     readonly label: string;
     readonly value: string;
     readonly onInput: (value: string) => M;
-    readonly onBlur?: M | undefined;
     readonly onCommit?: ((value: string) => M) | undefined;
     readonly type?: "number" | "text" | undefined;
     readonly error?: string | null | undefined;
@@ -90,11 +98,10 @@ export const TextField = <M>(
     .attr("placeholder", options.placeholder)
     .disabled(options.disabled ?? false)
     .on("input", ({ value }) => options.onInput(value));
-  const blurred = options.onBlur === undefined ? input : input.on("blur", options.onBlur);
   const committed =
     options.onCommit === undefined
-      ? blurred
-      : blurred.on("change", ({ value }) => options.onCommit?.(value));
+      ? input
+      : input.on("change", ({ value }) => options.onCommit?.(value));
   return sx(h.label, appStyles.field).children(
     sx(h.span, appStyles.fieldLabel).children(options.label),
     committed,
@@ -134,19 +141,104 @@ export const SelectField = <M>(
       ),
   );
 
+// Select values arrive as text; anything that doesn't decode sends nothing.
+export const decodeSelect = <A, M>(schema: Schema.Codec<A, string>, to: (value: A) => M) => {
+  const decode = Schema.decodeOption(schema);
+  return (value: string) => Option.getOrUndefined(Option.map(decode(value), to));
+};
+
 export const Spinner = <M>(h: Html.H<M>) =>
   sx(h.span.attr("aria-hidden", "true"), appStyles.spinner);
-
-// What a failed daemon call posts to the app's toasts.
-export const failureToast = (id: string, title: string, reason: string) =>
-  ({
-    _tag: "RequestedAdd",
-    toast: { id, title, description: reason, type: "error", priority: "high" },
-  }) as const;
 
 // A dock button that opens a popover or dialog: highlighted while open.
 export const DockTrigger = <M>(h: Html.H<M>, open: boolean, width: ControlWidth) =>
   Button(h, { variant: open ? "active" : "default", width });
+
+export type PopoverParts = Parameters<NonNullable<Parameters<typeof Popover>[1]["view"]>>[0];
+export type DialogParts = Parameters<NonNullable<Parameters<typeof Dialog>[1]["view"]>>[0];
+
+// Styled kit Popover wrapper: renders the trigger and, while open, the portal
+// + positioner + popup shell once across all dock and header popovers.
+export const StyledPopover = <M>(
+  h: Html.H<M>,
+  options: {
+    readonly open: boolean;
+    readonly side: "top" | "bottom";
+    readonly align: "start" | "end";
+    readonly sideOffset?: number | undefined;
+    readonly onOpen: () => M;
+    readonly onClose: () => M;
+    readonly trigger: (popover: PopoverParts) => View.Input<M>;
+    readonly popupStyles: ReadonlyArray<stylex.StyleXStyles | false | null | undefined>;
+    readonly popupLabel?: string | undefined;
+    readonly content: (popover: PopoverParts) => View.Input<M>;
+  },
+) =>
+  Popover(h, {
+    props: {
+      open: options.open,
+      side: options.side,
+      align: options.align,
+      sideOffset: options.sideOffset ?? (options.side === "top" ? 10 : 8),
+    },
+    onEmit: {
+      RequestedOpen: options.onOpen,
+      RequestedClose: options.onClose,
+      Settled: () => undefined,
+    },
+    view: (popover) =>
+      h.div(
+        options.trigger(popover),
+        options.open
+          ? popover.portal(h.div)?.children(
+              popover.positioner(h.div).children(
+                popover
+                  .popup(sx(h.div, ...options.popupStyles))
+                  .attr("aria-label", options.popupLabel)
+                  .children(options.content(popover)),
+              ),
+            )
+          : null,
+      ),
+  });
+
+// Styled kit Dialog wrapper: trigger, backdrop, viewport and popup frame.
+export const StyledDialog = <M>(
+  h: Html.H<M>,
+  options: {
+    readonly key?: string | undefined;
+    readonly open: boolean;
+    readonly onOpen: () => M;
+    readonly onClose: (reason: DialogDismissReason) => M;
+    readonly trigger: (dialog: DialogParts) => View.Input<M>;
+    readonly content: (dialog: DialogParts) => View.Input<M>;
+  },
+) =>
+  Dialog(h, {
+    ...(options.key === undefined ? {} : { key: options.key }),
+    props: { open: options.open },
+    onEmit: {
+      RequestedOpen: options.onOpen,
+      RequestedClose: ({ reason }) => options.onClose(reason),
+      Settled: () => undefined,
+    },
+    view: (dialog) =>
+      h.div(
+        options.trigger(dialog),
+        options.open
+          ? dialog
+              .portal(h.div)
+              ?.children(
+                dialog.backdrop(sx(h.div, appStyles.backdrop)),
+                dialog
+                  .viewport(h.div)
+                  .children(
+                    dialog.popup(sx(h.div, appStyles.dialog)).children(options.content(dialog)),
+                  ),
+              )
+          : null,
+      ),
+  });
 
 export type Tone = "run" | "acquire" | "halt" | "fault" | "idle";
 

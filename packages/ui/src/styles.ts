@@ -741,5 +741,4 @@ export const appStyles = stylex.create({
   },
   fieldError: { color: colors.danger, fontSize: 10, lineHeight: "13px" },
   inputInvalid: { borderColor: colors.dangerBorder },
-  formError: { margin: 0, color: colors.danger, fontSize: 11, lineHeight: "16px" },
 });

@@ -3,13 +3,12 @@ import { Effect, Layer, Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Command, Component, UiSchema, UiStruct } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { Popover, ToastProvider } from "effect/ui/kit";
 
-import { RuntimeClientLive, runtimeCall } from "../client.ts";
+import { rpcAction, rpcCommand } from "../client.ts";
 import { activeDevice, appOf, deviceOf, runtimeApp, runtimeLink } from "../daemon.ts";
-import { ActiveDevice, RuntimeApp, RuntimeLink, SerialPorts } from "../queries.ts";
+import { SerialPorts } from "../queries.ts";
 import { appStyles, sx } from "../styles.ts";
-import { Button, ButtonLabel, failureToast } from "../widgets.ts";
+import { Button, ButtonLabel, StyledPopover } from "../widgets.ts";
 
 export const DeviceConnectionMessage = UiSchema.TaggedEnum({
   RequestedOpenPorts: {},
@@ -17,42 +16,38 @@ export const DeviceConnectionMessage = UiSchema.TaggedEnum({
   ClickedRescan: {},
   ClickedPort: { path: Schema.String },
   ClickedConnect: { path: Schema.String },
+  Connected: {},
   ClickedDisconnect: {},
   ActiveDeviceChanged: { connected: Schema.Boolean },
-  FailedConnect: { path: Schema.String, reason: Schema.String },
-  FailedDisconnect: { reason: Schema.String },
 });
 type DeviceConnectionMessage = typeof DeviceConnectionMessage.Type;
 
-const Result = Schema.Union([DeviceConnectionMessage, Component.Noop]);
-
 export class ConnectDevice extends Command.Service<ConnectDevice>()("vscope/ConnectDevice", {
   args: { path: Schema.String },
-  success: Result,
+  success: Schema.Union([DeviceConnectionMessage, Component.Noop]),
 }) {
   static readonly layer = this.toLayer(
-    runtimeCall(
+    rpcAction(
       (rpc, { path }: { readonly path: string }) => rpc["device.connect"]({ path }),
-      (reason, { path }): DeviceConnectionMessage =>
-        DeviceConnectionMessage.FailedConnect({ path, reason }),
+      { id: "connect", title: ({ path }) => `Couldn't connect to ${path}` },
+      () => DeviceConnectionMessage.Connected(),
     ),
   );
 }
 
 export class DisconnectDevice extends Command.Service<DisconnectDevice>()(
   "vscope/DisconnectDevice",
-  { success: Result },
+  {},
 ) {
   static readonly layer = this.toLayer(
-    runtimeCall(
-      (rpc) => rpc["device.disconnect"](),
-      (reason): DeviceConnectionMessage => DeviceConnectionMessage.FailedDisconnect({ reason }),
-    ),
+    rpcCommand((rpc) => rpc["device.disconnect"](), {
+      id: "disconnect",
+      title: "Disconnect failed",
+    }),
   );
 }
 
-// Asks the open port menu for a fresh scan. The run itself does nothing: its
-// `invalidates` makes the watched SerialPorts entry fetch again.
+// Invalidates the watched SerialPorts query so the open menu rescans.
 export class RescanPorts extends Command.Service<RescanPorts>()("vscope/RescanPorts", {
   invalidates: () => [SerialPorts],
 }) {
@@ -60,12 +55,12 @@ export class RescanPorts extends Command.Service<RescanPorts>()("vscope/RescanPo
 }
 
 const Model = Schema.Struct({
-  // The port the user picked, until they connect to it. `null` falls back to
-  // the active device's port, then the last one the daemon connected to.
+  // User-picked port until a connect succeeds; null falls back to the active
+  // device's port or the last remembered one.
   selectedPort: Schema.NullOr(Schema.String),
   portsOpen: Schema.Boolean,
+  wasConnected: Schema.Boolean,
 });
-type Model = typeof Model.Type;
 
 const usbId = (port: RuntimePortInfo): string =>
   port.vendorId || port.productId ? `${port.vendorId ?? "—"}:${port.productId ?? "—"}` : "—";
@@ -73,9 +68,6 @@ const usbId = (port: RuntimePortInfo): string =>
 const portLabel = (port: RuntimePortInfo): string =>
   port.manufacturer ? `${port.path} · ${port.manufacturer}` : port.path;
 
-// The port selector and Connect/Disconnect. The scanned ports are a query
-// watched only while the menu is open; it is always stale, so each opening
-// scans again, and a device dropping while it is open scans again too.
 export const DeviceConnectionNoDeps = Html.component({
   name: "DeviceConnection",
   model: Model,
@@ -98,29 +90,27 @@ export const DeviceConnectionNoDeps = Html.component({
       restore: false,
     },
   },
-  // The picked port is the user's; the menu is transient.
-  restore: (model) => UiStruct.evolve(model, { portsOpen: () => false }),
+  // The picked port is the user's; the menu and connection edge are transient.
+  restore: (model) => UiStruct.evolve(model, { portsOpen: false, wasConnected: false }),
 }).make({
-  init: () => ({ selectedPort: null, portsOpen: false }),
+  init: () => ({ selectedPort: null, portsOpen: false, wasConnected: false }),
   update: {
     RequestedOpenPorts: ($) => $.evolve({ portsOpen: true }),
     RequestedClosePorts: ($) => $.evolve({ portsOpen: false }),
     ClickedRescan: ($) => $.run(RescanPorts.make()),
     ClickedPort: ($, { path }) => $.evolve({ selectedPort: path, portsOpen: false }),
-    ClickedConnect: ($, { path }) =>
-      $.evolve({ selectedPort: null }).run(ConnectDevice.make({ path })),
+    // Keep selectedPort visible while connecting so the trigger label doesn't
+    // jump back to the previous port; clear once the connection succeeds.
+    ClickedConnect: ($, { path }) => $.run(ConnectDevice.make({ path })),
+    Connected: ($) => $.evolve({ selectedPort: null }),
     ClickedDisconnect: ($) => $.run(DisconnectDevice.make()),
-    // A device that drops may have been unplugged: the open menu scans again
-    // so the list shows what is there now.
-    ActiveDeviceChanged: ($, { connected }) =>
-      $.model.portsOpen && !connected ? $.run(RescanPorts.make()) : $.model,
-    FailedConnect: ($, { path, reason }) =>
-      $.evolve({ selectedPort: path }).send(
-        ToastProvider,
-        failureToast("connect", `Couldn't connect to ${path}`, reason),
-      ),
-    FailedDisconnect: ($, { reason }) =>
-      $.send(ToastProvider, failureToast("disconnect", "Disconnect failed", reason)),
+    // Only rescan when an active device actually drops while the menu is open.
+    ActiveDeviceChanged: ($, { connected }) => {
+      const next = $.evolve({ wasConnected: connected });
+      return $.model.portsOpen && $.model.wasConnected && !connected
+        ? next.run(RescanPorts.make())
+        : next;
+    },
   },
   view: (h, model) => {
     const { linkUp, device } = deviceOf(h.queries);
@@ -142,43 +132,37 @@ export const DeviceConnectionNoDeps = Html.component({
     const actionLabel = connected ? "Disconnect" : selectedIsActive ? "Reconnect" : "Connect";
 
     return sx(h.div, appStyles.cluster).children(
-      Popover(h, {
-        props: { open: model.portsOpen, side: "bottom", align: "end", sideOffset: 8 },
-        onEmit: {
-          RequestedOpen: () => DeviceConnectionMessage.RequestedOpenPorts(),
-          RequestedClose: () => DeviceConnectionMessage.RequestedClosePorts(),
-          Settled: () => undefined,
-        },
-        view: (popover) =>
-          h.div(
-            popover
-              .trigger({
-                element: sx(
-                  h.button.attr("title", selected || "Select a serial port"),
-                  appStyles.controlShape,
-                  appStyles.btn,
-                  appStyles.btnSmall,
-                  appStyles.portSelector,
-                  model.portsOpen && appStyles.btnActive,
-                ),
-                disabled: !linkUp || busy,
-              })
-              .children(selectorLabel),
-            popover.portal(h.div)?.children(
-              popover.positioner(h.div).children(
-                popover.popup(sx(h.div, appStyles.portsPopover)).children(
-                  sx(h.div, appStyles.popoverHeader).children(
-                    popover.title(sx(h.h2, appStyles.cardTitle)).children("Available ports"),
-                    Button(h, { small: true })
-                      .disabled(h.isRunning(RescanPorts) || AsyncResult.isWaiting(h.queries.ports))
-                      .on("click", DeviceConnectionMessage.ClickedRescan())
-                      .children(ButtonLabel(h, "Refresh")),
-                  ),
-                  viewPorts(h, h.queries.ports, selected),
-                ),
+      StyledPopover(h, {
+        open: model.portsOpen,
+        side: "bottom",
+        align: "end",
+        onOpen: () => DeviceConnectionMessage.RequestedOpenPorts(),
+        onClose: () => DeviceConnectionMessage.RequestedClosePorts(),
+        popupStyles: [appStyles.portsPopover],
+        trigger: (popover) =>
+          popover
+            .trigger({
+              element: sx(
+                h.button.attr("title", selected || "Select a serial port"),
+                appStyles.controlShape,
+                appStyles.btn,
+                appStyles.btnSmall,
+                appStyles.portSelector,
+                model.portsOpen && appStyles.btnActive,
               ),
-            ),
+              disabled: !linkUp || busy,
+            })
+            .children(selectorLabel),
+        content: (popover) => [
+          sx(h.div, appStyles.popoverHeader).children(
+            popover.title(sx(h.h2, appStyles.cardTitle)).children("Available ports"),
+            Button(h, { small: true })
+              .disabled(h.isRunning(RescanPorts) || AsyncResult.isWaiting(h.queries.ports))
+              .on("click", DeviceConnectionMessage.ClickedRescan())
+              .children(ButtonLabel(h, "Refresh")),
           ),
+          viewPorts(h, h.queries.ports, selected),
+        ],
       }),
       Button(h, { variant: connected ? "default" : "primary", small: true })
         .disabled(!linkUp || busy || selected === "")
@@ -193,10 +177,8 @@ export const DeviceConnectionNoDeps = Html.component({
   },
 });
 
-type H = Html.H<DeviceConnectionMessage>;
-
 const viewPorts = (
-  h: H,
+  h: Html.H<DeviceConnectionMessage>,
   result: AsyncResult.AsyncResult<ReadonlyArray<RuntimePortInfo>, { readonly reason: string }>,
   selected: string,
 ) => {
@@ -251,15 +233,5 @@ const viewPorts = (
 };
 
 export const DeviceConnection = DeviceConnectionNoDeps.pipe(
-  Component.provide(
-    Layer.mergeAll(
-      ConnectDevice.layer,
-      DisconnectDevice.layer,
-      RescanPorts.layer,
-      SerialPorts.layer,
-      RuntimeLink.layer,
-      RuntimeApp.layer,
-      ActiveDevice.layer,
-    ).pipe(Layer.provide(RuntimeClientLive)),
-  ),
+  Component.provide(Layer.mergeAll(ConnectDevice.layer, DisconnectDevice.layer, RescanPorts.layer)),
 );

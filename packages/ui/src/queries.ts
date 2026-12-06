@@ -7,11 +7,18 @@ import {
   SnapshotRecord,
   errorReason,
 } from "@vscope/shared";
-import { Effect, Schedule, Schema, Stream } from "effect";
+import { Effect, Layer, Schedule, Schema, Stream } from "effect";
 import { Query } from "effect/ui";
+import { Toaster } from "effect/ui/kit";
 
-import { LinkStatus, RuntimeClient, RuntimeConnection, type RuntimeRpc } from "./client.ts";
-import { LoadedSamples, loadSnapshotSamples } from "./snapshotplot.ts";
+import {
+  LinkStatus,
+  RuntimeClient,
+  RuntimeClientLive,
+  RuntimeConnection,
+  type RuntimeRpc,
+} from "./client.ts";
+import { LoadedSamples, SnapshotSamplesError, loadSnapshotSamples } from "./snapshotplot.ts";
 
 // --- daemon facets ----------------------------------------------------------
 //
@@ -105,28 +112,41 @@ export class SerialPorts extends Query.Service<SerialPorts>()("vscope/SerialPort
 
 // --- snapshot samples -------------------------------------------------------
 
-export class SnapshotSamplesFailed extends Schema.TaggedError<SnapshotSamplesFailed>()(
-  "SnapshotSamplesFailed",
-  { reason: Schema.String },
-) {}
-
 // One entry per capture. The viewer takes the timing from the snapshot index,
 // so a download starts only for a capture the index knows. A capture's samples
 // never change, so an entry is never stale.
 export class SnapshotSamples extends Query.Service<SnapshotSamples>()("vscope/SnapshotSamples", {
   args: {
     id: Schema.String,
-    durationSeconds: Schema.Number,
-    sampleRateHz: Schema.NullOr(Schema.Number),
+    durationSeconds: Schema.Finite,
+    sampleRateHz: Schema.NullOr(Schema.Finite),
   },
   success: LoadedSamples,
-  error: SnapshotSamplesFailed,
+  error: SnapshotSamplesError,
   staleTime: "Infinity",
 }) {
   static readonly layer = this.toLayer((args) =>
     loadSnapshotSamples(args).pipe(
       Effect.timeout("30 seconds"),
-      Effect.mapError((cause) => new SnapshotSamplesFailed({ reason: errorReason(cause) })),
+      Effect.mapError((cause) =>
+        cause instanceof SnapshotSamplesError
+          ? cause
+          : new SnapshotSamplesError({ reason: errorReason(cause) }),
+      ),
     ),
   );
 }
+
+// Provided once at the root App: one RPC client, its link status, every shared
+// daemon query and the Toaster that commands report failures to.
+export const DaemonLive = Layer.mergeAll(
+  RuntimeApp.layer,
+  ActiveDevice.layer,
+  DeviceConfig.layer,
+  DeviceStatus.layer,
+  SnapshotIndex.layer,
+  RuntimeLink.layer,
+  SerialPorts.layer,
+  SnapshotSamples.layer,
+  Toaster.layer,
+).pipe(Layer.provideMerge(RuntimeClientLive));
