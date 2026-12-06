@@ -10,10 +10,10 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@effect/platform-node": "4.1.7",
+    "@effect/platform-node": "4.2.0",
     "@vscope/persistence": "workspace:*",
     "@vscope/serial": "workspace:*",
     "@vscope/shared": "workspace:*",
-    "effect": "4.1.7"
+    "effect": "4.2.0"
   }
 }

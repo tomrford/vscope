@@ -1,5 +1,4 @@
 import * as stylex from "@stylexjs/stylex";
-import type { Attribute, HtmlBuilder } from "foldkit/html";
 
 import { colors, shadows } from "./theme.stylex.ts";
 
@@ -16,24 +15,39 @@ type StyleInput =
   | null
   | undefined;
 
-const toStyleRecord = (
+// StyleX resolves to a class list, plus inline declarations for dynamic
+// styles. Inline keys are camelCase properties or `--custom` properties.
+const toCssText = (
   style: Readonly<{ readonly [key: string]: string | number }> | undefined,
-): Record<string, string> => {
-  const record: Record<string, string> = {};
-  if (!style) return record;
-  for (const [key, value] of Object.entries(style)) record[key] = String(value);
-  return record;
+): string | undefined => {
+  if (!style) return undefined;
+  const declarations = Object.entries(style).map(([key, value]) => {
+    const property = key.startsWith("--")
+      ? key
+      : key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+    return `${property}:${String(value)}`;
+  });
+  return declarations.length === 0 ? undefined : declarations.join(";");
 };
 
-export const sx = <Message>(
-  h: HtmlBuilder<Message>,
+// The element builders `sx` accepts: anything with a class list and a raw
+// style attribute, so it chains on any `h.<tag>`. A root builder such as
+// `h.div` gives back the plain element builder once a class is added.
+interface Classable<Out> {
+  class(...tokens: ReadonlyArray<string | false | null | undefined>): Out;
+}
+interface Styleable<Out> {
+  attr(name: "style", value: string | undefined): Out;
+}
+
+export const sx = <Out extends Styleable<Out>>(
+  builder: Classable<Out>,
   ...styles: ReadonlyArray<StyleInput>
-): ReadonlyArray<Attribute<Message>> => {
+): Out => {
   const props = stylex.props(...styles);
-  const attributes: Array<Attribute<Message>> = [];
-  if (props.className) attributes.push(h.Class(props.className));
-  if (props.style) attributes.push(h.Style(toStyleRecord(props.style)));
-  return attributes;
+  const classed = builder.class(props.className);
+  const cssText = toCssText(props.style);
+  return cssText === undefined ? classed : classed.attr("style", cssText);
 };
 
 export const appStyles = stylex.create({

@@ -1,9 +1,16 @@
-import { foldkit } from "@foldkit/vite-plugin";
+import { DevToolsVite } from "@effect/ui-devtools/node";
 import stylex from "@stylexjs/unplugin/vite";
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  plugins: process.env.VITEST ? [] : [stylex(), foldkit({ devToolsMcpPort: 9988 })],
+  plugins: process.env.VITEST
+    ? []
+    : [
+        stylex(),
+        // `vite dev` only: the overlay, hot component updates and the MCP
+        // server (http://127.0.0.1:4774/mcp). Agents may dispatch messages.
+        DevToolsVite.plugin({ dispatch: true, overlay: { exclude: ["FrameReceived"] } }),
+      ],
   server: {
     host: "127.0.0.1",
     port: 5173,

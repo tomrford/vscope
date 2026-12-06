@@ -1,11 +1,11 @@
 import "./base.css";
 
-import { Runtime } from "foldkit";
+import { Effect, Layer } from "effect";
+import { Router } from "effect/ui";
+import { BrowserHost, BrowserRouter } from "effect/ui/html";
 
-import { RuntimeClientLive } from "./client.ts";
-import { Model, init, update, view } from "./main.ts";
-import { Message } from "./model.ts";
-import { subscriptions } from "./subscriptions.ts";
+import { App } from "./main.ts";
+import { AppRoute } from "./route.ts";
 
 // In dev the StyleX styles are served by the plugin middleware and re-fetched
 // on HMR; in build they are appended to the base.css asset instead.
@@ -13,23 +13,17 @@ if (import.meta.env.DEV) {
   void import("virtual:stylex:runtime");
 }
 
-const application = Runtime.makeApplication({
-  Model,
-  init,
-  update,
-  view,
-  subscriptions,
-  routing: {
-    onUrlRequest: (request) => Message.UrlRequested({ request }),
-    onUrlChange: (url) => Message.RouteChanged({ url }),
-  },
-  // Lets DevTools (and its MCP bridge) decode and dispatch Messages in
-  // development, without carrying that control surface into releases.
-  devTools: import.meta.env.DEV ? { Message, excludeFromHistory: ["FrameReceived"] } : false,
-  // Foldkit builds this layer once for the runtime's lifetime and shares the
-  // socket between commands and subscriptions.
-  resources: RuntimeClientLive,
-  container: document.getElementById("root"),
-});
+const container = document.getElementById("root");
+if (container === null) {
+  throw new Error("vscope UI: missing #root element");
+}
 
-Runtime.run(application);
+// The root reads its first route from the Router and follows later ones
+// through its Router subscription. Every load starts from `init`, so history
+// restore stays off. DevTools attach from the Vite plugin in development
+// only; nothing here ships them.
+const Main = BrowserHost.mount(App, Router.props(AppRoute), container).pipe(
+  Layer.provide(BrowserRouter.layer({ routes: AppRoute, restore: false })),
+);
+
+Layer.launch(Main).pipe(Effect.runFork);

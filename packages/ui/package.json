@@ -2,20 +2,18 @@
   "name": "@vscope/ui",
   "version": "0.0.0",
   "private": true,
-  "description": "Foldkit SPA for vscope",
+  "description": "Effect UI SPA for vscope",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
   "dependencies": {
-    "@effect/platform-browser": "4.1.7",
     "@stylexjs/stylex": "0.19.2",
     "@vscope/liveplot": "workspace:*",
     "@vscope/shared": "workspace:*",
-    "effect": "4.1.7",
-    "foldkit": "0.171.1"
+    "effect": "4.2.0"
   },
   "devDependencies": {
-    "@foldkit/vite-plugin": "0.29.1",
+    "@effect/ui-devtools": "4.2.0",
     "@stylexjs/unplugin": "0.19.2",
     "vite": "8.4.1"
   }
