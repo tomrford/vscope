@@ -1,102 +1,137 @@
 import { describe, expect, it } from "@effect/vitest";
-import { PersistentId, SnapshotRecord, Timestamp } from "@vscope/shared";
-import { Effect, Exit, Fiber, Layer, Option, Queue, Schema, Stream } from "effect";
+import { RuntimePortInfo } from "@vscope/shared";
+import { Effect, Exit, Layer, Option, Queue, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
+import { TestClock } from "effect/testing";
 import { Query } from "effect/ui";
+import { TestQuery } from "effect/ui/testing";
 
+import { RuntimeConnection } from "./client.ts";
 import {
-  RuntimeLinkLost,
-  SnapshotIndex,
+  RuntimeLink,
+  SerialPorts,
   SnapshotSamples,
-  SnapshotUnknown,
-  liveFacet,
+  SnapshotSamplesFailed,
+  followFacet,
 } from "./queries.ts";
-
-const snapshot = SnapshotRecord.make({
-  id: PersistentId.make("snap-1"),
-  label: "capture",
-  device: { name: "test-device" },
-  sample: {
-    format: "f32le-interleaved-v1",
-    channelCount: 2,
-    sampleCount: 2,
-    byteLength: 16,
-    stored: true,
-  },
-  sampleRateHz: 1000,
-  totalDurationSeconds: 0.002,
-  preTriggerSeconds: 0,
-  channelMap: [0, 1],
-  trigger: { threshold: 0, channel: 0, mode: "rising" },
-  rtValues: [],
-  metadata: { variables: ["a", "b"] },
-  favorite: false,
-  createdAt: Timestamp.make("2026-07-12T00:00:00.000Z"),
-  updatedAt: Timestamp.make("2026-07-12T00:00:00.000Z"),
-});
 
 // Lets every fiber the cache forked run to its next wait.
 const settle = Effect.forEach(Array.from({ length: 20 }), () => Effect.yieldNow, {
   discard: true,
 });
 
+class LinkLost extends Schema.TaggedError<LinkLost>()("LinkLost", {}) {}
+
 describe("@vscope/ui queries", () => {
-  it.effect("stores a lost link over the last value and reopens on prefetch", () =>
+  it.effect(
+    "a facet keeps its last value through a lost link and follows the reopened stream",
+    () =>
+      Effect.gen(function* () {
+        const values = yield* Queue.unbounded<number>();
+        let opens = 0;
+
+        class Facet extends Query.StreamService<Facet>()("test/Facet", {
+          success: Schema.Number,
+        }) {}
+
+        // The first stream fails after one value, as a dropped socket does; the
+        // second ends, as a daemon closing it does; the third follows the queue.
+        const layer = Facet.toLayer(() =>
+          followFacet(
+            Stream.suspend(() => {
+              opens += 1;
+              if (opens === 1) return Stream.concat(Stream.make(1), Stream.fail(new LinkLost()));
+              if (opens === 2) return Stream.make(2);
+              return Stream.fromQueue(values);
+            }),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          expect(yield* Facet.get({})).toBe(1);
+          yield* settle;
+          // Down: the entry still holds its value, with no failure over it.
+          const down = yield* Facet.peek({});
+          expect(AsyncResult.isSuccess(down)).toBe(true);
+          expect(AsyncResult.value(down)).toEqual(Option.some(1));
+          expect(opens).toBe(1);
+
+          // The stream reopens on its own schedule, with nothing asking.
+          yield* TestClock.adjust("100 millis");
+          yield* settle;
+          expect(AsyncResult.value(yield* Facet.peek({}))).toEqual(Option.some(2));
+
+          yield* TestClock.adjust("1 second");
+          yield* Queue.offer(values, 3);
+          yield* settle;
+          expect(opens).toBe(3);
+          expect(AsyncResult.value(yield* Facet.peek({}))).toEqual(Option.some(3));
+        }).pipe(Effect.provide(Layer.merge(layer, Query.layer())));
+      }),
+  );
+
+  it.effect("the link follows the RPC client's connection hooks", () =>
     Effect.gen(function* () {
-      const values = yield* Queue.unbounded<number>();
-      let opens = 0;
-
-      class Facet extends Query.StreamService<Facet>()("test/Facet", {
-        success: Schema.Number,
-        error: RuntimeLinkLost,
-      }) {}
-
-      // The first stream ends after one value, as a dropped socket does; the
-      // next one follows the queue, as a reopened facet does.
-      const layer = Facet.toLayer(() =>
-        liveFacet(
-          Stream.suspend(() => {
-            opens += 1;
-            return opens === 1 ? Stream.make(1) : Stream.fromQueue(values);
-          }),
-        ),
+      const { connection, hooks } = yield* RuntimeConnection.make;
+      const layer = RuntimeLink.layer.pipe(
+        Layer.provide(Layer.succeed(RuntimeConnection, connection)),
+        Layer.merge(Query.layer()),
       );
 
       yield* Effect.gen(function* () {
-        expect(yield* Facet.get({})).toBe(1);
-        yield* settle;
+        expect(yield* RuntimeLink.get({})).toBe("connecting");
 
-        const lost = yield* Facet.peek({});
-        expect(AsyncResult.isFailure(lost)).toBe(true);
-        expect(Option.map(AsyncResult.error(lost), (error) => error._tag)).toEqual(
-          Option.some("RuntimeLinkLost"),
-        );
-        expect(AsyncResult.value(lost)).toEqual(Option.some(1));
-
-        yield* Facet.prefetch({});
-        yield* Queue.offer(values, 2);
+        yield* hooks.onConnect;
         yield* settle;
-        const reopened = yield* Facet.peek({});
-        expect(AsyncResult.isSuccess(reopened) && reopened.value).toBe(2);
-        expect(opens).toBe(2);
+        expect(AsyncResult.value(yield* RuntimeLink.peek({}))).toEqual(Option.some("connected"));
 
-        // An open stream is left alone.
-        yield* Facet.prefetch({});
+        // A dropped socket, and each failed attempt to reopen it, report down.
+        yield* hooks.onDisconnect;
+        yield* hooks.onDisconnect;
         yield* settle;
-        expect(opens).toBe(2);
-      }).pipe(Effect.provide(Layer.merge(layer, Query.layer())));
+        expect(AsyncResult.value(yield* RuntimeLink.peek({}))).toEqual(Option.some("disconnected"));
+
+        yield* hooks.onConnect;
+        yield* settle;
+        expect(AsyncResult.value(yield* RuntimeLink.peek({}))).toEqual(Option.some("connected"));
+      }).pipe(Effect.provide(layer));
     }),
   );
 
-  it.effect("downloads samples once the index knows the record, and fails for unknown ids", () =>
+  it.effect("the port scan runs again for every new reader and every invalidation", () =>
     Effect.gen(function* () {
-      const index = yield* Queue.unbounded<ReadonlyArray<SnapshotRecord>>();
+      let scans = 0;
+      const layer = SerialPorts.toLayer(() =>
+        Effect.sync(() => {
+          scans += 1;
+          return [RuntimePortInfo.make({ path: `/dev/tty.${scans}` })];
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        expect(yield* SerialPorts.get({})).toEqual([RuntimePortInfo.make({ path: "/dev/tty.1" })]);
+        // A second reader, as the menu opening again, never gets the old scan.
+        expect(yield* SerialPorts.get({})).toEqual([RuntimePortInfo.make({ path: "/dev/tty.2" })]);
+
+        yield* SerialPorts.invalidate();
+        expect(yield* SerialPorts.get({})).toEqual([RuntimePortInfo.make({ path: "/dev/tty.3" })]);
+        expect(
+          (yield* TestQuery.fetches).filter(({ query }) => query === "vscope/SerialPorts"),
+        ).toHaveLength(3);
+      }).pipe(Effect.provide(Layer.merge(layer, TestQuery.layer())));
+    }),
+  );
+
+  it.effect("downloads samples with the timing it is given and reports why a download failed", () =>
+    Effect.gen(function* () {
       const requests: Array<string> = [];
+      let status = 200;
       const originalFetch = globalThis.fetch;
       globalThis.fetch = (input) => {
         requests.push(String(input));
         return Promise.resolve(
           new Response(new Float32Array([1, 2, 3, 4]).buffer, {
+            status,
             headers: { "x-vscope-channel-count": "2", "x-vscope-sample-count": "2" },
           }),
         );
@@ -107,22 +142,14 @@ describe("@vscope/ui queries", () => {
         }),
       );
 
-      const layer = SnapshotSamples.layer.pipe(
-        Layer.provideMerge(SnapshotIndex.toLayer(() => Stream.fromQueue(index))),
-        Layer.merge(Query.layer()),
-      );
-
       yield* Effect.gen(function* () {
-        const fiber = yield* SnapshotSamples.get({ id: "snap-1" }).pipe(Effect.forkChild);
-        yield* settle;
-        // The record's timing comes from the index, so nothing downloads yet.
-        expect(requests).toEqual([]);
-
-        yield* Queue.offer(index, [snapshot]);
-        const loaded = yield* Fiber.await(fiber);
+        const loaded = yield* SnapshotSamples.get({
+          id: "snap-1",
+          durationSeconds: 0.002,
+          sampleRateHz: 1000,
+        });
         expect(requests).toEqual(["/snapshots/snap-1/samples"]);
-        expect(Exit.isSuccess(loaded) && loaded.value.record).toEqual(snapshot);
-        expect(Exit.isSuccess(loaded) && loaded.value.samples.channels).toEqual([
+        expect(loaded.channels).toEqual([
           [
             { time: 0, value: 1 },
             { time: 0.001, value: 3 },
@@ -133,10 +160,17 @@ describe("@vscope/ui queries", () => {
           ],
         ]);
 
-        const missing = yield* SnapshotSamples.get({ id: "snap-2" }).pipe(Effect.flip);
-        expect(missing).toEqual(new SnapshotUnknown({ id: "snap-2" }));
-        expect(requests).toHaveLength(1);
-      }).pipe(Effect.provide(layer));
+        status = 500;
+        const failed = yield* SnapshotSamples.get({
+          id: "snap-2",
+          durationSeconds: 0.002,
+          sampleRateHz: 1000,
+        }).pipe(Effect.exit);
+        expect(Exit.isFailure(failed)).toBe(true);
+        expect(Exit.findErrorOption(failed)).toEqual(
+          Option.some(new SnapshotSamplesFailed({ reason: "Sample download failed (500)." })),
+        );
+      }).pipe(Effect.provide(Layer.merge(SnapshotSamples.layer, Query.layer())));
     }),
   );
 });

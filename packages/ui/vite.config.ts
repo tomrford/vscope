@@ -9,7 +9,7 @@ export default defineConfig({
         stylex(),
         // `vite dev` only: the overlay, hot component updates and the MCP
         // server (http://127.0.0.1:4774/mcp). Agents may dispatch messages.
-        DevToolsVite.plugin({ dispatch: true, overlay: { exclude: ["FrameReceived"] } }),
+        DevToolsVite.plugin({ dispatch: true }),
       ],
   server: {
     host: "127.0.0.1",

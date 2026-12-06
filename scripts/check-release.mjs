@@ -52,7 +52,7 @@ const javaScript = await readFile(path.join(distDir, javaScriptAssets[0]), "utf8
 const releaseText = `${html}\n${javaScript}`;
 const forbiddenMarkers = [
   "4774",
-  "effect-ui-devtools",
+  "@effect/ui-devtools",
   "/@effect-ui/",
   "vite:beforeFullReload",
   "/@vite/client",

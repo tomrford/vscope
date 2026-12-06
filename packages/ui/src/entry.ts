@@ -4,7 +4,7 @@ import { Effect, Layer } from "effect";
 import { Router } from "effect/ui";
 import { BrowserHost, BrowserRouter } from "effect/ui/html";
 
-import { App } from "./main.ts";
+import { App } from "./App.ts";
 import { AppRoute } from "./route.ts";
 
 // In dev the StyleX styles are served by the plugin middleware and re-fetched
