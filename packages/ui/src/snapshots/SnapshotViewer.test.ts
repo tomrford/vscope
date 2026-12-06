@@ -9,6 +9,10 @@ import { AttachSnapshotPlot, SnapshotViewer } from "./SnapshotViewer.ts";
 
 const capture = snapshot("snap-1");
 const args = { id: capture.id, durationSeconds: 0.1, sampleRateHz: 10_000 };
+const downloaded = {
+  channels: [[{ time: 0, value: 1 }], [{ time: 0, value: 2 }]],
+  durationSeconds: 0.1,
+};
 
 describe("SnapshotViewer", () => {
   it.effect("downloads only the captures the index knows, with its timing", () =>
@@ -33,7 +37,23 @@ describe("SnapshotViewer", () => {
     }),
   );
 
-  it.effect("drops a capture deleted while it is open", () =>
+  it.effect("preserves an already downloaded capture if deleted in another tab", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(SnapshotViewer, { ids: ["snap-1"] });
+      s.loaded("snapshots", [capture])
+        .loaded("samples", args, downloaded)
+        .expectMount(AttachSnapshotPlot({ channel: 0 }))
+        .expectMount(AttachSnapshotPlot({ channel: 1 }))
+        .loaded("snapshots", []);
+      s.expectMount(AttachSnapshotPlot({ channel: 0 }))
+        .expectMount(AttachSnapshotPlot({ channel: 1 }))
+        .expect(Locator.text("Snapshot not found."))
+        .toBeAbsent();
+      expect(s.queryInfo.find(({ name }) => name === "samples")?.args).toEqual([args]);
+    }),
+  );
+
+  it.effect("drops a capture deleted before its samples finish downloading", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(SnapshotViewer, { ids: ["snap-1"] });
       s.loaded("snapshots", [capture])

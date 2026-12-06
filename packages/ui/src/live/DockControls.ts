@@ -3,7 +3,7 @@ import { Effect, Option, Schema } from "effect";
 import { Command, Component, UiSchema, Validation } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { rpcAction, rpcCommand } from "../client.ts";
+import { RpcFailed, onOk, quiet, rpcCommand } from "../client.ts";
 import {
   activeDevice,
   canConfigure,
@@ -13,6 +13,7 @@ import {
   canStop,
   canTrigger,
   configOf,
+  connectedPathOf,
   deviceConfig,
   deviceOf,
   deviceStatus,
@@ -22,6 +23,7 @@ import {
   runtimeLink,
   schemaField,
   variableName,
+  watchActiveDevice,
 } from "../daemon.ts";
 import { appStyles, sx } from "../styles.ts";
 import {
@@ -53,6 +55,8 @@ export const RunControlsMessage = UiSchema.TaggedEnum({
 
 export class DeviceAction extends Command.Service<DeviceAction>()("vscope/DeviceAction", {
   args: { action: DeviceActionKind },
+  success: Schema.Void,
+  error: RpcFailed,
 }) {
   static readonly layer = this.toLayer(
     rpcCommand(
@@ -71,7 +75,7 @@ export const RunControlsNoDeps = Html.component({
 }).make({
   init: () => null,
   update: {
-    Clicked: ($, { action }) => $.run(DeviceAction.make({ action })),
+    Clicked: ($, { action }) => $.run(DeviceAction.make({ action }).pipe(quiet)),
   },
   view: (h) => {
     const device = deviceOf(h.queries);
@@ -116,6 +120,7 @@ export const TimingForm = Validation.make(
 export const TimingControlMessage = UiSchema.TaggedEnum({
   RequestedOpen: {},
   RequestedClose: {},
+  ActiveDeviceChanged: { path: Schema.NullOr(Schema.String) },
   ChangedField: { field: Schema.Literals(["total", "preTrigger"]), value: Schema.String },
   Submitted: {},
   Applied: {},
@@ -123,57 +128,83 @@ export const TimingControlMessage = UiSchema.TaggedEnum({
 
 export class SetTiming extends Command.Service<SetTiming>()("vscope/SetTiming", {
   args: RuntimeSetTimingRequest.fields,
-  success: Schema.Union([TimingControlMessage, Component.Noop]),
+  success: Schema.Void,
+  error: RpcFailed,
 }) {
   static readonly layer = this.toLayer(
-    rpcAction(
+    rpcCommand(
       (rpc, timing: RuntimeSetTimingRequest) =>
         rpc["device.setTiming"](RuntimeSetTimingRequest.make(timing)),
       { id: "timing", title: "Timebase not applied" },
-      () => TimingControlMessage.Applied(),
     ),
   );
 }
 
+const TimingDraft = Schema.Struct({ devicePath: Schema.String, form: TimingForm.State });
+
 export const TimingControlNoDeps = Html.component({
   name: "TimingControl",
-  model: Schema.Struct({ form: Schema.NullOr(TimingForm.State) }),
+  model: Schema.Struct({ draft: Schema.NullOr(TimingDraft) }),
   message: TimingControlMessage,
-  queries: { link: runtimeLink, activeDevice, status: deviceStatus, config: deviceConfig },
+  queries: {
+    link: runtimeLink,
+    activeDevice: watchActiveDevice((path) => TimingControlMessage.ActiveDeviceChanged({ path })),
+    status: deviceStatus,
+    config: deviceConfig,
+  },
   restore: false,
 }).make({
-  init: () => ({ form: null }),
+  init: () => ({ draft: null }),
   update: {
     RequestedOpen: ($) => {
+      const devicePath = connectedPathOf($.queries.activeDevice);
+      if (devicePath === null) return $.model;
       const timing = configOf($.queries.config)?.timing ?? null;
       return {
-        form: TimingForm.init({
-          total: timing === null ? "" : String(timing.totalDurationSeconds),
-          preTrigger: timing === null ? "" : String(timing.preTriggerSeconds),
-        }),
+        draft: {
+          devicePath,
+          form: TimingForm.init({
+            total: timing === null ? "" : String(timing.totalDurationSeconds),
+            preTrigger: timing === null ? "" : String(timing.preTriggerSeconds),
+          }),
+        },
       };
     },
-    RequestedClose: () => ({ form: null }),
+    RequestedClose: () => ({ draft: null }),
+    ActiveDeviceChanged: ($, { path }) =>
+      $.model.draft !== null && $.model.draft.devicePath !== path ? { draft: null } : $.model,
     ChangedField: ($, { field, value }) =>
-      $.model.form === null ? $.model : { form: TimingForm.change($.model.form, field, value) },
+      $.model.draft === null
+        ? $.model
+        : {
+            draft: {
+              ...$.model.draft,
+              form: TimingForm.change($.model.draft.form, field, value),
+            },
+          },
     Submitted: ($) => {
-      if ($.model.form === null) return $.model;
-      const submitted = TimingForm.submit($.model.form);
+      const draft = $.model.draft;
+      if (draft === null || connectedPathOf($.queries.activeDevice) !== draft.devicePath) {
+        return { draft: null };
+      }
+      const submitted = TimingForm.submit(draft.form);
       return Option.match(Option.flatMap(TimingForm.validate(submitted).value, decodeTimingText), {
-        onNone: () => ({ form: submitted }),
+        onNone: () => ({ draft: { ...draft, form: submitted } }),
         onSome: ({ total, preTrigger }) =>
-          $.set({ form: submitted }).run(
-            SetTiming.make({ totalDurationSeconds: total, preTriggerSeconds: preTrigger }),
+          $.set({ draft: { ...draft, form: submitted } }).run(
+            SetTiming.make({ totalDurationSeconds: total, preTriggerSeconds: preTrigger }).pipe(
+              onOk(TimingControlMessage.Applied()),
+            ),
           ),
       });
     },
-    Applied: () => ({ form: null }),
+    Applied: () => ({ draft: null }),
   },
   view: (h, model) => {
     const enabled = canConfigure(deviceOf(h.queries));
     const timing = configOf(h.queries.config)?.timing ?? null;
     const saving = h.isRunning(SetTiming);
-    const open = model.form !== null;
+    const open = model.draft !== null;
     return StyledPopover(h, {
       open,
       side: "top",
@@ -188,8 +219,8 @@ export const TimingControlNoDeps = Html.component({
             ButtonLabel(h, timing ? `${formatNumber(timing.totalDurationSeconds)} s` : "Timebase"),
           ),
       content: () => {
-        if (model.form === null) return null;
-        const { fields } = TimingForm.validate(model.form);
+        if (model.draft === null) return null;
+        const { fields } = TimingForm.validate(model.draft.form);
         return sx(h.form.attr("novalidate", ""), appStyles.dialogForm)
           .on("submit", TimingControlMessage.Submitted(), { preventDefault: true })
           .children(
@@ -242,6 +273,7 @@ export const TriggerForm = Validation.make(
 export const TriggerControlMessage = UiSchema.TaggedEnum({
   RequestedOpen: {},
   RequestedClose: {},
+  ActiveDeviceChanged: { path: Schema.NullOr(Schema.String) },
   ChangedChannel: { value: Schema.String },
   ChangedThreshold: { value: Schema.String },
   ChangedMode: { mode: TriggerMode },
@@ -251,67 +283,104 @@ export const TriggerControlMessage = UiSchema.TaggedEnum({
 
 export class SetTrigger extends Command.Service<SetTrigger>()("vscope/SetTrigger", {
   args: RuntimeSetTriggerRequest.fields,
-  success: Schema.Union([TriggerControlMessage, Component.Noop]),
+  success: Schema.Void,
+  error: RpcFailed,
 }) {
   static readonly layer = this.toLayer(
-    rpcAction(
+    rpcCommand(
       (rpc, trigger: RuntimeSetTriggerRequest) =>
         rpc["device.setTrigger"](RuntimeSetTriggerRequest.make(trigger)),
       { id: "trigger-config", title: "Trigger not applied" },
-      () => TriggerControlMessage.Applied(),
     ),
   );
 }
 
+const TriggerDraft = Schema.Struct({ devicePath: Schema.String, form: TriggerForm.State });
+
 export const TriggerControlNoDeps = Html.component({
   name: "TriggerControl",
-  model: Schema.Struct({ form: Schema.NullOr(TriggerForm.State) }),
+  model: Schema.Struct({ draft: Schema.NullOr(TriggerDraft) }),
   message: TriggerControlMessage,
-  queries: { link: runtimeLink, activeDevice, status: deviceStatus, config: deviceConfig },
+  queries: {
+    link: runtimeLink,
+    activeDevice: watchActiveDevice((path) => TriggerControlMessage.ActiveDeviceChanged({ path })),
+    status: deviceStatus,
+    config: deviceConfig,
+  },
   restore: false,
 }).make({
-  init: () => ({ form: null }),
+  init: () => ({ draft: null }),
   update: {
     RequestedOpen: ($) => {
+      const devicePath = connectedPathOf($.queries.activeDevice);
+      if (devicePath === null) return $.model;
       const trigger = configOf($.queries.config)?.trigger ?? null;
       return {
-        form: TriggerForm.init({
-          channel: String(trigger?.channel ?? 0),
-          threshold: trigger === null ? "0" : String(trigger.threshold),
-          mode: trigger?.mode ?? "rising",
-        }),
+        draft: {
+          devicePath,
+          form: TriggerForm.init({
+            channel: String(trigger?.channel ?? 0),
+            threshold: trigger === null ? "0" : String(trigger.threshold),
+            mode: trigger?.mode ?? "rising",
+          }),
+        },
       };
     },
-    RequestedClose: () => ({ form: null }),
+    RequestedClose: () => ({ draft: null }),
+    ActiveDeviceChanged: ($, { path }) =>
+      $.model.draft !== null && $.model.draft.devicePath !== path ? { draft: null } : $.model,
     ChangedChannel: ($, { value }) =>
-      $.model.form === null
+      $.model.draft === null
         ? $.model
-        : { form: TriggerForm.change($.model.form, "channel", value) },
+        : {
+            draft: {
+              ...$.model.draft,
+              form: TriggerForm.change($.model.draft.form, "channel", value),
+            },
+          },
     ChangedThreshold: ($, { value }) =>
-      $.model.form === null
+      $.model.draft === null
         ? $.model
-        : { form: TriggerForm.change($.model.form, "threshold", value) },
+        : {
+            draft: {
+              ...$.model.draft,
+              form: TriggerForm.change($.model.draft.form, "threshold", value),
+            },
+          },
     ChangedMode: ($, { mode }) =>
-      $.model.form === null ? $.model : { form: TriggerForm.change($.model.form, "mode", mode) },
+      $.model.draft === null
+        ? $.model
+        : {
+            draft: {
+              ...$.model.draft,
+              form: TriggerForm.change($.model.draft.form, "mode", mode),
+            },
+          },
     Submitted: ($) => {
-      if ($.model.form === null) return $.model;
-      const submitted = TriggerForm.submit($.model.form);
+      const draft = $.model.draft;
+      if (draft === null || connectedPathOf($.queries.activeDevice) !== draft.devicePath) {
+        return { draft: null };
+      }
+      const submitted = TriggerForm.submit(draft.form);
       return Option.match(
         Option.flatMap(TriggerForm.validate(submitted).value, decodeTriggerText),
         {
-          onNone: () => ({ form: submitted }),
-          onSome: (trigger) => $.set({ form: submitted }).run(SetTrigger.make(trigger)),
+          onNone: () => ({ draft: { ...draft, form: submitted } }),
+          onSome: (trigger) =>
+            $.set({ draft: { ...draft, form: submitted } }).run(
+              SetTrigger.make(trigger).pipe(onOk(TriggerControlMessage.Applied())),
+            ),
         },
       );
     },
-    Applied: () => ({ form: null }),
+    Applied: () => ({ draft: null }),
   },
   view: (h, model) => {
     const config = configOf(h.queries.config);
     const trigger = config?.trigger ?? null;
     const enabled = canConfigureTrigger(deviceOf(h.queries));
     const saving = h.isRunning(SetTrigger);
-    const open = model.form !== null;
+    const open = model.draft !== null;
     const variables = latest(h.queries.activeDevice, null)?.variables ?? [];
     return StyledPopover(h, {
       open,
@@ -330,8 +399,8 @@ export const TriggerControlNoDeps = Html.component({
             ),
           ),
       content: () => {
-        if (model.form === null) return null;
-        const { fields } = TriggerForm.validate(model.form);
+        if (model.draft === null) return null;
+        const { fields } = TriggerForm.validate(model.draft.form);
         return sx(h.form.attr("novalidate", ""), appStyles.dialogForm)
           .on("submit", TriggerControlMessage.Submitted(), { preventDefault: true })
           .children(
@@ -353,7 +422,7 @@ export const TriggerControlNoDeps = Html.component({
             }),
             SelectField(h, {
               label: "Mode",
-              value: model.form.values.mode,
+              value: model.draft.form.values.mode,
               options: TriggerMode.literals.map((mode) => ({ value: mode, label: mode })),
               onChange: decodeSelect(TriggerMode, (mode) =>
                 TriggerControlMessage.ChangedMode({ mode }),
@@ -380,6 +449,7 @@ type ChannelMapWrite = typeof ChannelMapWrite.Type;
 export const ChannelMapControlMessage = UiSchema.TaggedEnum({
   RequestedOpen: {},
   RequestedClose: {},
+  ActiveDeviceChanged: { path: Schema.NullOr(Schema.String) },
   ChangedVariable: { channel: Schema.Int, variable: Schema.Int },
   ClickedApply: {},
   Applied: {},
@@ -387,45 +457,72 @@ export const ChannelMapControlMessage = UiSchema.TaggedEnum({
 
 export class SetChannelMap extends Command.Service<SetChannelMap>()("vscope/SetChannelMap", {
   args: { writes: Schema.Array(ChannelMapWrite) },
-  success: Schema.Union([ChannelMapControlMessage, Component.Noop]),
+  success: Schema.Void,
+  error: RpcFailed,
 }) {
   static readonly layer = this.toLayer(
-    rpcAction(
+    rpcCommand(
       (rpc, { writes }: { readonly writes: ReadonlyArray<ChannelMapWrite> }) =>
         Effect.forEach(writes, (write) => rpc["device.setChannelMap"](write), { discard: true }),
       { id: "channel-map", title: "Channel map not applied" },
-      () => ChannelMapControlMessage.Applied(),
     ),
   );
 }
 
 const channelSelect = numberText(Schema.Int);
+const ChannelMapDraft = Schema.Struct({
+  devicePath: Schema.String,
+  channels: Schema.Array(Schema.Int),
+});
 
 export const ChannelMapControlNoDeps = Html.component({
   name: "ChannelMapControl",
-  model: Schema.Struct({ draft: Schema.NullOr(Schema.Array(Schema.Int)) }),
+  model: Schema.Struct({ draft: Schema.NullOr(ChannelMapDraft) }),
   message: ChannelMapControlMessage,
-  queries: { link: runtimeLink, activeDevice, status: deviceStatus, config: deviceConfig },
+  queries: {
+    link: runtimeLink,
+    activeDevice: watchActiveDevice((path) =>
+      ChannelMapControlMessage.ActiveDeviceChanged({ path }),
+    ),
+    status: deviceStatus,
+    config: deviceConfig,
+  },
   restore: false,
 }).make({
   init: () => ({ draft: null }),
   update: {
-    RequestedOpen: ($) => ({ draft: configOf($.queries.config)?.channelMap ?? [] }),
+    RequestedOpen: ($) => {
+      const devicePath = connectedPathOf($.queries.activeDevice);
+      return devicePath === null
+        ? $.model
+        : { draft: { devicePath, channels: configOf($.queries.config)?.channelMap ?? [] } };
+    },
     RequestedClose: () => ({ draft: null }),
+    ActiveDeviceChanged: ($, { path }) =>
+      $.model.draft !== null && $.model.draft.devicePath !== path ? { draft: null } : $.model,
     ChangedVariable: ($, { channel, variable }) =>
       $.model.draft === null
         ? $.model
         : {
-            draft: $.model.draft.map((current, index) => (index === channel ? variable : current)),
+            draft: {
+              ...$.model.draft,
+              channels: $.model.draft.channels.map((current, index) =>
+                index === channel ? variable : current,
+              ),
+            },
           },
     ClickedApply: ($) => {
       const draft = $.model.draft;
-      if (draft === null) return $.model;
+      if (draft === null || connectedPathOf($.queries.activeDevice) !== draft.devicePath) {
+        return { draft: null };
+      }
       const current = configOf($.queries.config)?.channelMap ?? [];
-      const writes = draft.flatMap((variable, channel) =>
+      const writes = draft.channels.flatMap((variable, channel) =>
         current[channel] === variable ? [] : [{ channel, variable }],
       );
-      return writes.length === 0 ? { draft: null } : $.run(SetChannelMap.make({ writes }));
+      return writes.length === 0
+        ? { draft: null }
+        : $.run(SetChannelMap.make({ writes }).pipe(onOk(ChannelMapControlMessage.Applied())));
     },
     Applied: () => ({ draft: null }),
   },
@@ -450,9 +547,9 @@ export const ChannelMapControlNoDeps = Html.component({
         model.draft === null
           ? null
           : [
-              PanelHeader(h, "Channel map", `${model.draft.length} channels`),
+              PanelHeader(h, "Channel map", `${model.draft.channels.length} channels`),
               sx(h.div, appStyles.popoverList).children(
-                model.draft.map((selected, channel) =>
+                model.draft.channels.map((selected, channel) =>
                   sx(h.label.key(String(channel)), appStyles.mappingRow).children(
                     sx(h.span, appStyles.mappingIndex).children(`Channel ${channel + 1}`),
                     sx(h.select, appStyles.controlShape, appStyles.select)
@@ -493,6 +590,7 @@ export const ChannelMapControl = ChannelMapControlNoDeps.pipe(
 export const SaveSnapshotControlMessage = UiSchema.TaggedEnum({
   RequestedOpen: {},
   RequestedClose: {},
+  ActiveDeviceChanged: { path: Schema.NullOr(Schema.String) },
   ChangedLabel: { value: Schema.String },
   Submitted: {},
   Saved: {},
@@ -500,39 +598,59 @@ export const SaveSnapshotControlMessage = UiSchema.TaggedEnum({
 
 export class SaveSnapshot extends Command.Service<SaveSnapshot>()("vscope/SaveSnapshot", {
   args: { label: Schema.String },
-  success: Schema.Union([SaveSnapshotControlMessage, Component.Noop]),
+  success: Schema.Void,
+  error: RpcFailed,
 }) {
   static readonly layer = this.toLayer(
-    rpcAction(
+    rpcCommand(
       (rpc, { label }: { readonly label: string }) => rpc["snapshots.capture"]({ label }),
       { id: "save-snapshot", title: "Snapshot not saved" },
-      () => SaveSnapshotControlMessage.Saved(),
     ),
   );
 }
 
+const SaveSnapshotDraft = Schema.Struct({ devicePath: Schema.String, label: Schema.String });
+
 export const SaveSnapshotControlNoDeps = Html.component({
   name: "SaveSnapshotControl",
-  model: Schema.Struct({ label: Schema.NullOr(Schema.String) }),
+  model: Schema.Struct({ draft: Schema.NullOr(SaveSnapshotDraft) }),
   message: SaveSnapshotControlMessage,
-  queries: { link: runtimeLink, activeDevice, status: deviceStatus },
+  queries: {
+    link: runtimeLink,
+    activeDevice: watchActiveDevice((path) =>
+      SaveSnapshotControlMessage.ActiveDeviceChanged({ path }),
+    ),
+    status: deviceStatus,
+  },
   restore: false,
 }).make({
-  init: () => ({ label: null }),
+  init: () => ({ draft: null }),
   update: {
-    RequestedOpen: () => ({ label: "" }),
-    RequestedClose: () => ({ label: null }),
-    ChangedLabel: ($, { value }) => ($.model.label === null ? $.model : { label: value }),
-    Submitted: ($) => {
-      const label = $.model.label?.trim() ?? "";
-      return label === "" ? $.model : $.run(SaveSnapshot.make({ label }));
+    RequestedOpen: ($) => {
+      const devicePath = connectedPathOf($.queries.activeDevice);
+      return devicePath === null ? $.model : { draft: { devicePath, label: "" } };
     },
-    Saved: () => ({ label: null }),
+    RequestedClose: () => ({ draft: null }),
+    ActiveDeviceChanged: ($, { path }) =>
+      $.model.draft !== null && $.model.draft.devicePath !== path ? { draft: null } : $.model,
+    ChangedLabel: ($, { value }) =>
+      $.model.draft === null ? $.model : { draft: { ...$.model.draft, label: value } },
+    Submitted: ($) => {
+      const draft = $.model.draft;
+      if (draft === null || connectedPathOf($.queries.activeDevice) !== draft.devicePath) {
+        return { draft: null };
+      }
+      const label = draft.label.trim();
+      return label === ""
+        ? $.model
+        : $.run(SaveSnapshot.make({ label }).pipe(onOk(SaveSnapshotControlMessage.Saved())));
+    },
+    Saved: () => ({ draft: null }),
   },
   view: (h, model) => {
     const enabled = canSnapshot(deviceOf(h.queries));
     const saving = h.isRunning(SaveSnapshot);
-    const open = model.label !== null;
+    const open = model.draft !== null;
     return StyledPopover(h, {
       open,
       side: "top",
@@ -549,7 +667,7 @@ export const SaveSnapshotControlNoDeps = Html.component({
             ButtonLabel(h, saving ? "Saving…" : "Save snapshot"),
           ),
       content: (popover) =>
-        model.label === null
+        model.draft === null
           ? null
           : sx(h.form.attr("novalidate", ""), appStyles.dialogForm)
               .on("submit", SaveSnapshotControlMessage.Submitted(), { preventDefault: true })
@@ -560,7 +678,7 @@ export const SaveSnapshotControlNoDeps = Html.component({
                   appStyles.controlShape,
                   appStyles.input,
                 )
-                  .value(model.label)
+                  .value(model.draft.label)
                   .disabled(saving)
                   .attr("placeholder", "Insert name")
                   .on("input", ({ value }) => SaveSnapshotControlMessage.ChangedLabel({ value })),
@@ -568,7 +686,7 @@ export const SaveSnapshotControlNoDeps = Html.component({
                   popover.close(Button(h)).children(ButtonLabel(h, "Cancel")),
                   Button(h, { variant: "primary" })
                     .attr("type", "submit")
-                    .disabled(model.label.trim() === "" || !enabled || saving)
+                    .disabled(model.draft.label.trim() === "" || !enabled || saving)
                     .children(ButtonLabel(h, saving ? "Saving…" : "OK")),
                 ),
               ),

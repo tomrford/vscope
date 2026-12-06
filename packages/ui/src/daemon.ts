@@ -69,6 +69,24 @@ export const deviceOf = (results: DeviceResults): Device => {
   };
 };
 
+// Path of the currently connected device, or null when disconnected.
+export const connectedPathOf = (
+  result: AsyncResult.AsyncResult<RuntimeActiveDevice | null, never>,
+): string | null => {
+  const device = latest(result, null);
+  return device?.connected === true ? device.path : null;
+};
+
+// Watches activeDevice and emits whenever the connected device changes or ends,
+// so device-bound drafts never apply across a connection switch.
+export const watchActiveDevice = <M>(toMessage: (path: string | null) => M) => ({
+  ...activeDevice,
+  onChange: (result: AsyncResult.AsyncResult<RuntimeActiveDevice | null, never>) =>
+    AsyncResult.isSuccess(result)
+      ? toMessage(result.value?.connected === true ? result.value.path : null)
+      : undefined,
+});
+
 export const canRun = (device: Device): boolean => device.state === "halted";
 export const canStop = (device: Device): boolean =>
   device.state === "running" || device.state === "acquiring";

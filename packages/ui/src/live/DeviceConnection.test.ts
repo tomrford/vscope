@@ -4,6 +4,7 @@ import { Effect } from "effect";
 import { Component } from "effect/ui";
 import { Story } from "effect/ui/testing";
 
+import { RpcFailed, onOk } from "../client.ts";
 import { device, runtimeApp } from "../testFixtures.ts";
 import {
   ConnectDevice,
@@ -49,7 +50,6 @@ describe("DeviceConnection", () => {
       open
         .send(DeviceConnectionMessage.RequestedOpenPorts())
         .loaded("ports", [port])
-        // Already disconnected emissions don't trigger extra scans.
         .loaded("activeDevice", device(false))
         .expectNone()
         .loaded("activeDevice", device(true))
@@ -66,7 +66,7 @@ describe("DeviceConnection", () => {
     }),
   );
 
-  it.effect("keeps the picked port until connect succeeds", () =>
+  it.effect("keeps the picked port until connect succeeds and switches ports directly", () =>
     Effect.gen(function* () {
       const s = yield* story();
       s.loaded(
@@ -77,21 +77,33 @@ describe("DeviceConnection", () => {
       )
         .send(DeviceConnectionMessage.ClickedPort({ path: port.path }))
         .send(DeviceConnectionMessage.ClickedConnect({ path: port.path }))
-        .expectExact(ConnectDevice.make({ path: port.path }));
-      // Still displayed while connecting and if the call fails (Component.noop).
+        .expectExact(
+          ConnectDevice.make({ path: port.path }).pipe(onOk(DeviceConnectionMessage.Connected())),
+        );
       expect(s.model.selectedPort).toBe(port.path);
-      s.resolve(ConnectDevice, Component.noop);
+      s.fail(ConnectDevice, new RpcFailed({ reason: "busy" }));
       expect(s.model.selectedPort).toBe(port.path);
 
       s.send(DeviceConnectionMessage.ClickedConnect({ path: port.path }))
-        .expectExact(ConnectDevice.make({ path: port.path }))
-        .resolve(ConnectDevice, DeviceConnectionMessage.Connected());
+        .expectExact(
+          ConnectDevice.make({ path: port.path }).pipe(onOk(DeviceConnectionMessage.Connected())),
+        )
+        .resolve(ConnectDevice, undefined);
       expect(s.model.selectedPort).toBeNull();
 
-      s.loaded("activeDevice", device(true))
-        .send(DeviceConnectionMessage.ClickedDisconnect())
+      // Picking a different port while connected switches directly to it.
+      s.loaded("activeDevice", device(true, { path: "/dev/tty.first" }))
+        .send(DeviceConnectionMessage.ClickedPort({ path: port.path }))
+        .expectExact(
+          ConnectDevice.make({ path: port.path }).pipe(onOk(DeviceConnectionMessage.Connected())),
+        );
+      expect(s.model.selectedPort).toBe(port.path);
+      s.resolve(ConnectDevice, undefined);
+      expect(s.model.selectedPort).toBeNull();
+
+      s.send(DeviceConnectionMessage.ClickedDisconnect())
         .expectExact(DisconnectDevice)
-        .resolve(DisconnectDevice, Component.noop);
+        .resolve(DisconnectDevice, undefined);
     }),
   );
 

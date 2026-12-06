@@ -4,7 +4,7 @@ import { Command, Component, UiSchema, UiStruct } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { AlertDialog } from "effect/ui/kit";
 
-import { rpcCommand } from "../client.ts";
+import { RpcFailed, quiet, rpcCommand } from "../client.ts";
 import { formatDate, formatNumber, latest, snapshotIndex } from "../daemon.ts";
 import { SnapshotIndex } from "../queries.ts";
 import { snapshotsHref } from "../route.ts";
@@ -25,6 +25,8 @@ type SnapshotsControlMessage = typeof SnapshotsControlMessage.Type;
 
 export class DeleteSnapshot extends Command.Service<DeleteSnapshot>()("vscope/DeleteSnapshot", {
   args: { id: PersistentId },
+  success: Schema.Void,
+  error: RpcFailed,
   optimistic: ({ id }) => [
     SnapshotIndex.patch({}, (index) => index.filter((record) => record.id !== id)),
   ],
@@ -42,6 +44,8 @@ export class SetSnapshotFavorite extends Command.Service<SetSnapshotFavorite>()(
   "vscope/SetSnapshotFavorite",
   {
     args: { id: PersistentId, favorite: Schema.Boolean },
+    success: Schema.Void,
+    error: RpcFailed,
     mode: "queue",
     group: ["id"],
     optimistic: ({ id, favorite }) => [
@@ -101,14 +105,15 @@ export const SnapshotsControlNoDeps = Html.component({
       }
       return $.evolve({ compare: () => [...compare, id] });
     },
-    ClickedFavorite: ($, { id, favorite }) => $.run(SetSnapshotFavorite.make({ id, favorite })),
+    ClickedFavorite: ($, { id, favorite }) =>
+      $.run(SetSnapshotFavorite.make({ id, favorite }).pipe(quiet)),
     ClickedDelete: ($, { id }) => $.evolve({ deleting: id }),
     RequestedCloseDelete: ($) => $.evolve({ deleting: null }),
     ConfirmedDelete: ($, { id }) =>
       $.evolve({
         deleting: null,
         compare: (compare) => compare.filter((entry) => entry !== id),
-      }).run(DeleteSnapshot.make({ id })),
+      }).run(DeleteSnapshot.make({ id }).pipe(quiet)),
   },
   view: (h, model) => {
     const index = latest(h.queries.snapshots, []);

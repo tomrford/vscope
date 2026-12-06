@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { rpcCommand } from "../client.ts";
+import { RpcFailed, quiet, rpcCommand } from "../client.ts";
 import { appOf, formatDate, runtimeApp } from "../daemon.ts";
 import { appStyles, sx } from "../styles.ts";
 import { Button, ButtonLabel, StyledPopover } from "../widgets.ts";
@@ -14,7 +14,10 @@ export const ActivityControlMessage = UiSchema.TaggedEnum({
 });
 type ActivityControlMessage = typeof ActivityControlMessage.Type;
 
-export class ClearActivity extends Command.Service<ClearActivity>()("vscope/ClearActivity", {}) {
+export class ClearActivity extends Command.Service<ClearActivity>()("vscope/ClearActivity", {
+  success: Schema.Void,
+  error: RpcFailed,
+}) {
   static readonly layer = this.toLayer(
     rpcCommand((rpc) => rpc["activity.clear"](), {
       id: "activity",
@@ -35,7 +38,7 @@ export const ActivityControlNoDeps = Html.component({
   update: {
     RequestedOpen: ($) => $.evolve({ open: true }),
     RequestedClose: ($) => $.evolve({ open: false }),
-    ClickedClear: ($) => $.run(ClearActivity.make()),
+    ClickedClear: ($) => $.run(ClearActivity.make().pipe(quiet)),
   },
   view: (h, model) => {
     const activity = appOf(h.queries.app)?.activity ?? [];

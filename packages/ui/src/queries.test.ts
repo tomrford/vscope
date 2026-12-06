@@ -3,11 +3,11 @@ import { RuntimePortInfo } from "@vscope/shared";
 import { Effect, Exit, Layer, Option, Queue, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { TestClock } from "effect/testing";
-import { Component, Query } from "effect/ui";
+import { Query } from "effect/ui";
 import { Toaster } from "effect/ui/kit";
 import { TestQuery } from "effect/ui/testing";
 
-import { RuntimeConnection, runWithToast } from "./client.ts";
+import { RuntimeConnection, RpcFailed, runWithToast } from "./client.ts";
 import { RuntimeLink, SerialPorts, SnapshotSamples, followFacet } from "./queries.ts";
 import { SnapshotSamplesError } from "./snapshotplot.ts";
 
@@ -172,21 +172,18 @@ describe("@vscope/ui queries", () => {
     }),
   );
 
-  it.effect("posts an error toast and returns noop on command failure, or onSuccess when ok", () =>
+  it.effect("posts an error toast and fails with RpcFailed on command failure", () =>
     Effect.gen(function* () {
-      const ok = yield* runWithToast(
-        Effect.succeed("done"),
-        { id: "save", title: "Not saved" },
-        () => "saved",
-      );
-      expect(ok).toBe("saved");
+      const ok = yield* runWithToast(Effect.succeed("done"), { id: "save", title: "Not saved" });
+      expect(ok).toBeUndefined();
 
-      const failed = yield* runWithToast(
-        Effect.fail(new LinkLost({ message: "disk full" })),
-        { id: "save", title: "Not saved" },
-        () => "saved",
+      const failed = yield* runWithToast(Effect.fail(new LinkLost({ message: "disk full" })), {
+        id: "save",
+        title: "Not saved",
+      }).pipe(Effect.exit);
+      expect(Exit.findErrorOption(failed)).toEqual(
+        Option.some(new RpcFailed({ reason: "disk full" })),
       );
-      expect(failed).toEqual(Component.noop);
 
       const toaster = yield* Toaster;
       const posted = yield* toaster.requests.pipe(Stream.take(1), Stream.runCollect);

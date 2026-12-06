@@ -1,8 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { Component } from "effect/ui";
 import { Story } from "effect/ui/testing";
 
+import { quiet } from "../client.ts";
 import { snapshot } from "../testFixtures.ts";
 import {
   DeleteSnapshot,
@@ -53,18 +53,18 @@ describe("SnapshotsControl", () => {
 
       s.send(SnapshotsControlMessage.ClickedDelete({ id: first.id }))
         .send(SnapshotsControlMessage.ConfirmedDelete({ id: first.id }))
-        .expectExact(DeleteSnapshot.make({ id: first.id }));
+        .expectExact(DeleteSnapshot.make({ id: first.id }).pipe(quiet));
       expect(s.model.deleting).toBeNull();
       expect(s.model.compare).toEqual([]);
       expect(s.pending[0]?.command.optimistic).toHaveLength(1);
-      s.resolve(DeleteSnapshot, Component.noop);
+      s.resolve(DeleteSnapshot, undefined);
 
       const favoriting = yield* story();
       favoriting
         .send(SnapshotsControlMessage.ClickedFavorite({ id: first.id, favorite: true }))
-        .expectExact(SetSnapshotFavorite.make({ id: first.id, favorite: true }));
+        .expectExact(SetSnapshotFavorite.make({ id: first.id, favorite: true }).pipe(quiet));
       expect(favoriting.pending[0]?.command.optimistic).toHaveLength(1);
-      favoriting.resolve(SetSnapshotFavorite, Component.noop);
+      favoriting.resolve(SetSnapshotFavorite, undefined);
     }),
   );
 

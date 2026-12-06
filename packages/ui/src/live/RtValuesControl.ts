@@ -3,14 +3,15 @@ import { Option, Record, Schema } from "effect";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { rpcCommand } from "../client.ts";
+import { RpcFailed, quiet, rpcCommand } from "../client.ts";
 import {
-  activeDevice,
   configOf,
+  connectedPathOf,
   deviceConfig,
   deviceOf,
   numberText,
   runtimeLink,
+  watchActiveDevice,
 } from "../daemon.ts";
 import { DeviceConfig } from "../queries.ts";
 import { appStyles, sx } from "../styles.ts";
@@ -19,10 +20,10 @@ import { Button, ButtonLabel, DockTrigger, StyledDialog } from "../widgets.ts";
 export const RtValuesControlMessage = UiSchema.TaggedEnum({
   RequestedOpen: {},
   RequestedClose: {},
+  ActiveDeviceChanged: { path: Schema.NullOr(Schema.String) },
   EditedValue: { index: Schema.Int, value: Schema.String },
   CommittedValue: { index: Schema.Int, value: Schema.String },
 });
-type RtValuesControlMessage = typeof RtValuesControlMessage.Type;
 
 const withRtValue = (
   config: RuntimeDeviceConfigPayload,
@@ -36,10 +37,12 @@ const withRtValue = (
       : [...config.rtValues, [index, value] as const],
   });
 
-// Queued per buffer index so rapid edits stay ordered; optimistic patch shows
-// the written value at once until the config stream confirms it.
+// Queued per buffer index; typed RpcFailed lets the query cache roll back the
+// optimistic patch immediately if the daemon rejects the write.
 export class WriteRtValue extends Command.Service<WriteRtValue>()("vscope/WriteRtValue", {
   args: { index: Schema.Int, value: Schema.Finite },
+  success: Schema.Void,
+  error: RpcFailed,
   mode: "queue",
   group: ["index"],
   optimistic: ({ index, value }) => [
@@ -68,25 +71,44 @@ export const rtValueText = (config: RuntimeDeviceConfigPayload | null, index: nu
 };
 
 // Each field shows the device's value unless the user is editing it: a draft
-// exists only from first keystroke to commit, so pushed updates never clobber
-// active typing while untouched fields stay live.
+// exists only from first keystroke to commit, bound to the connection that
+// opened the dialog so switching devices never writes stale drafts.
 export const RtValuesControlNoDeps = Html.component({
   name: "RtValuesControl",
   model: Schema.Struct({
-    open: Schema.Boolean,
+    devicePath: Schema.NullOr(Schema.String),
     drafts: Schema.Record(Schema.String, Schema.String),
   }),
   message: RtValuesControlMessage,
-  queries: { link: runtimeLink, activeDevice, config: deviceConfig },
+  queries: {
+    link: runtimeLink,
+    activeDevice: watchActiveDevice((path) => RtValuesControlMessage.ActiveDeviceChanged({ path })),
+    config: deviceConfig,
+  },
   restore: false,
 }).make({
-  init: () => ({ open: false, drafts: {} }),
+  init: () => ({ devicePath: null, drafts: {} }),
   update: {
-    RequestedOpen: ($) => $.evolve({ open: true }),
-    RequestedClose: () => ({ open: false, drafts: {} }),
+    RequestedOpen: ($) => {
+      const devicePath = connectedPathOf($.queries.activeDevice);
+      return devicePath === null ? $.model : { devicePath, drafts: {} };
+    },
+    RequestedClose: () => ({ devicePath: null, drafts: {} }),
+    ActiveDeviceChanged: ($, { path }) =>
+      $.model.devicePath !== null && $.model.devicePath !== path
+        ? { devicePath: null, drafts: {} }
+        : $.model,
     EditedValue: ($, { index, value }) =>
-      $.evolve({ drafts: (drafts) => ({ ...drafts, [String(index)]: value }) }),
+      $.model.devicePath === null
+        ? $.model
+        : $.evolve({ drafts: (drafts) => ({ ...drafts, [String(index)]: value }) }),
     CommittedValue: ($, { index, value }) => {
+      if (
+        $.model.devicePath === null ||
+        connectedPathOf($.queries.activeDevice) !== $.model.devicePath
+      ) {
+        return { devicePath: null, drafts: {} };
+      }
       const settled = $.evolve({ drafts: (drafts) => Record.remove(drafts, String(index)) });
       if (value.trim() === "") return settled;
       return Option.match(decodeValue(value), {
@@ -94,7 +116,7 @@ export const RtValuesControlNoDeps = Html.component({
         onSome: (parsed) =>
           rtValueText(configOf($.queries.config), index) === String(parsed)
             ? settled
-            : settled.run(WriteRtValue.make({ index, value: parsed })),
+            : settled.run(WriteRtValue.make({ index, value: parsed }).pipe(quiet)),
       });
     },
   },
@@ -103,13 +125,14 @@ export const RtValuesControlNoDeps = Html.component({
     const config = configOf(h.queries.config);
     const count = rtCount(device, config);
     const labels = device?.rtLabels ?? [];
+    const open = model.devicePath !== null;
     return StyledDialog(h, {
-      open: model.open,
+      open,
       onOpen: () => RtValuesControlMessage.RequestedOpen(),
       onClose: () => RtValuesControlMessage.RequestedClose(),
       trigger: (dialog) =>
         dialog
-          .trigger(DockTrigger(h, model.open, "rt"))
+          .trigger(DockTrigger(h, open, "rt"))
           .disabled(!connected)
           .children(ButtonLabel(h, "RT buffers")),
       content: (dialog) => [

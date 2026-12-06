@@ -4,8 +4,15 @@ import { AsyncResult } from "effect/reactivity";
 import { Command, Component, UiSchema, UiStruct } from "effect/ui";
 import { Html } from "effect/ui/html";
 
-import { rpcAction, rpcCommand } from "../client.ts";
-import { activeDevice, appOf, deviceOf, runtimeApp, runtimeLink } from "../daemon.ts";
+import { RpcFailed, onOk, quiet, rpcCommand } from "../client.ts";
+import {
+  activeDevice,
+  appOf,
+  connectedPathOf,
+  deviceOf,
+  runtimeApp,
+  runtimeLink,
+} from "../daemon.ts";
 import { SerialPorts } from "../queries.ts";
 import { appStyles, sx } from "../styles.ts";
 import { Button, ButtonLabel, StyledPopover } from "../widgets.ts";
@@ -24,20 +31,20 @@ type DeviceConnectionMessage = typeof DeviceConnectionMessage.Type;
 
 export class ConnectDevice extends Command.Service<ConnectDevice>()("vscope/ConnectDevice", {
   args: { path: Schema.String },
-  success: Schema.Union([DeviceConnectionMessage, Component.Noop]),
+  success: Schema.Void,
+  error: RpcFailed,
 }) {
   static readonly layer = this.toLayer(
-    rpcAction(
-      (rpc, { path }: { readonly path: string }) => rpc["device.connect"]({ path }),
-      { id: "connect", title: ({ path }) => `Couldn't connect to ${path}` },
-      () => DeviceConnectionMessage.Connected(),
-    ),
+    rpcCommand((rpc, { path }: { readonly path: string }) => rpc["device.connect"]({ path }), {
+      id: "connect",
+      title: ({ path }) => `Couldn't connect to ${path}`,
+    }),
   );
 }
 
 export class DisconnectDevice extends Command.Service<DisconnectDevice>()(
   "vscope/DisconnectDevice",
-  {},
+  { success: Schema.Void, error: RpcFailed },
 ) {
   static readonly layer = this.toLayer(
     rpcCommand((rpc) => rpc["device.disconnect"](), {
@@ -90,7 +97,6 @@ export const DeviceConnectionNoDeps = Html.component({
       restore: false,
     },
   },
-  // The picked port is the user's; the menu and connection edge are transient.
   restore: (model) => UiStruct.evolve(model, { portsOpen: false, wasConnected: false }),
 }).make({
   init: () => ({ selectedPort: null, portsOpen: false, wasConnected: false }),
@@ -98,12 +104,18 @@ export const DeviceConnectionNoDeps = Html.component({
     RequestedOpenPorts: ($) => $.evolve({ portsOpen: true }),
     RequestedClosePorts: ($) => $.evolve({ portsOpen: false }),
     ClickedRescan: ($) => $.run(RescanPorts.make()),
-    ClickedPort: ($, { path }) => $.evolve({ selectedPort: path, portsOpen: false }),
-    // Keep selectedPort visible while connecting so the trigger label doesn't
-    // jump back to the previous port; clear once the connection succeeds.
-    ClickedConnect: ($, { path }) => $.run(ConnectDevice.make({ path })),
+    // Picking another port while already connected switches directly to it.
+    ClickedPort: ($, { path }) => {
+      const next = $.evolve({ selectedPort: path, portsOpen: false });
+      const activePath = connectedPathOf($.queries.activeDevice);
+      return activePath !== null && activePath !== path
+        ? next.run(ConnectDevice.make({ path }).pipe(onOk(DeviceConnectionMessage.Connected())))
+        : next;
+    },
+    ClickedConnect: ($, { path }) =>
+      $.run(ConnectDevice.make({ path }).pipe(onOk(DeviceConnectionMessage.Connected()))),
     Connected: ($) => $.evolve({ selectedPort: null }),
-    ClickedDisconnect: ($) => $.run(DisconnectDevice.make()),
+    ClickedDisconnect: ($) => $.run(DisconnectDevice.make().pipe(quiet)),
     // Only rescan when an active device actually drops while the menu is open.
     ActiveDeviceChanged: ($, { connected }) => {
       const next = $.evolve({ wasConnected: connected });
@@ -115,15 +127,18 @@ export const DeviceConnectionNoDeps = Html.component({
   view: (h, model) => {
     const { linkUp, device } = deviceOf(h.queries);
     const lastPath = appOf(h.queries.app)?.settings.lastDevicePath ?? null;
+    const connecting = h.isRunning(ConnectDevice);
+    const busy = connecting || h.isRunning(DisconnectDevice);
     const selected =
-      device?.connected === true
-        ? device.path
-        : (model.selectedPort ?? device?.path ?? lastPath ?? "");
+      connecting && model.selectedPort !== null
+        ? model.selectedPort
+        : device?.connected === true
+          ? device.path
+          : (model.selectedPort ?? device?.path ?? lastPath ?? "");
     const ports = AsyncResult.getOrElse(h.queries.ports, () => []);
     const selectedPortInfo = ports.find((port) => port.path === selected);
     const selectedIsActive = device !== null && device.path === selected;
     const connected = device?.connected === true && selectedIsActive;
-    const busy = h.isRunning(ConnectDevice) || h.isRunning(DisconnectDevice);
     const selectorLabel = selectedIsActive
       ? `${device.deviceName} · ${selected}`
       : selectedPortInfo

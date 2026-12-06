@@ -13,7 +13,7 @@ import { Command, Component, UiSchema, Validation, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { DialogDismissReason } from "effect/ui/kit";
 
-import { rpcAction } from "../client.ts";
+import { RpcFailed, onOk, rpcCommand } from "../client.ts";
 import { appOf, numberText, runtimeApp, schemaField } from "../daemon.ts";
 import { appStyles, sx } from "../styles.ts";
 import {
@@ -154,14 +154,14 @@ type SettingsControlMessage = typeof SettingsControlMessage.Type;
 
 export class PatchSettings extends Command.Service<PatchSettings>()("vscope/PatchSettings", {
   args: { patch: RuntimeSettingsPatchRequest },
-  success: Schema.Union([SettingsControlMessage, Component.Noop]),
+  success: Schema.Void,
+  error: RpcFailed,
 }) {
   static readonly layer = this.toLayer(
-    rpcAction(
+    rpcCommand(
       (rpc, { patch }: { readonly patch: RuntimeSettingsPatchRequest }) =>
         rpc["settings.patch"](patch),
       { id: "settings", title: "Settings weren't saved" },
-      () => SettingsControlMessage.Applied(),
     ),
   );
 }
@@ -204,7 +204,10 @@ export const SettingsControlNoDeps = Html.component({
         return Option.match(Option.flatMap(SettingsForm.validate(submitted).value, settingsPatch), {
           onNone: () => ({ form: submitted }),
           // Keep the dialog open until Applied so a failed RPC never loses edits.
-          onSome: (patch) => $.set({ form: submitted }).run(PatchSettings.make({ patch })),
+          onSome: (patch) =>
+            $.set({ form: submitted }).run(
+              PatchSettings.make({ patch }).pipe(onOk(SettingsControlMessage.Applied())),
+            ),
         });
       },
       Applied: () => ({ form: null }),

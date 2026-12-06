@@ -1,7 +1,7 @@
-import type { SnapshotRecord } from "@vscope/shared";
+import { SnapshotRecord } from "@vscope/shared";
 import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { Component, Mount, Subscription } from "effect/ui";
+import { Component, Mount, Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 
 import { latest, snapshotIndex } from "../daemon.ts";
@@ -30,11 +30,9 @@ export const AttachSnapshotPlot = Mount.make(
 
 type SamplesResults = Component.KeyedResults<typeof SnapshotSamples>;
 
-const viewedRecords = (ids: ReadonlyArray<string>, index: ReadonlyArray<SnapshotRecord>) =>
-  ids.flatMap((id) => {
-    const record = index.find((entry) => entry.id === id);
-    return record === undefined ? [] : [record];
-  });
+const SnapshotViewerMessage = UiSchema.TaggedEnum({
+  IndexChanged: { index: Schema.Array(SnapshotRecord) },
+});
 
 const samplesArgs = (record: SnapshotRecord) => ({
   id: record.id,
@@ -46,6 +44,19 @@ const samplesOf = (samples: SamplesResults, record: SnapshotRecord) =>
   Option.match(samples.get(samplesArgs(record)), {
     onNone: () => AsyncResult.initial(),
     onSome: (entry) => entry.result,
+  });
+
+// Combines the live index with records retained in this tab (already downloaded
+// before deletion), preserving route order.
+const viewedRecords = (
+  ids: ReadonlyArray<string>,
+  index: ReadonlyArray<SnapshotRecord>,
+  retained: ReadonlyArray<SnapshotRecord>,
+) =>
+  ids.flatMap((id) => {
+    const record =
+      index.find((entry) => entry.id === id) ?? retained.find((entry) => entry.id === id);
+    return record === undefined ? [] : [record];
   });
 
 const viewEntries = (
@@ -71,28 +82,48 @@ const viewEntries = (
 const viewKey = (entries: ReadonlyArray<SnapshotViewEntry>): string =>
   JSON.stringify(entries.map(({ samples, ...entry }) => ({ ...entry, loaded: samples !== null })));
 
-// Captures named by `/snapshots?ids=`, drawn on shared axes. Queries come from
-// the root App's DaemonLive layer.
+// Captures named by `/snapshots?ids=`, drawn on shared axes. Once a capture's
+// samples have downloaded into this tab, its metadata is retained so deleting
+// it in another tab does not clear the open plots.
 export const SnapshotViewer = Html.component({
   name: "SnapshotViewer",
   props: Schema.Struct({ ids: Schema.Array(Schema.String) }),
-  model: Schema.Null,
-  message: Schema.Never,
+  model: Schema.Struct({ retained: Schema.Array(SnapshotRecord) }),
+  message: SnapshotViewerMessage,
   queries: {
-    snapshots: snapshotIndex,
+    snapshots: {
+      ...snapshotIndex,
+      onChange: (result) =>
+        AsyncResult.isSuccess(result)
+          ? SnapshotViewerMessage.IndexChanged({ index: result.value })
+          : undefined,
+    },
     samples: {
       queryMany: SnapshotSamples,
-      args: ({ props, queries }) =>
-        viewedRecords(props.ids, latest(queries.snapshots, [])).map(samplesArgs),
+      args: ({ model, props, queries }) =>
+        viewedRecords(props.ids, latest(queries.snapshots, []), model.retained).map(samplesArgs),
       restore: false,
     },
   },
   restore: false,
 }).make({
-  init: () => null,
-  update: ($) => $.model,
-  subscriptions: ({ props, queries }) => {
-    const records = viewedRecords(props.ids, latest(queries.snapshots, []));
+  init: () => ({ retained: [] }),
+  update: {
+    IndexChanged: ($, { index }) => {
+      const ids = $.props.ids;
+      const retained = ids.flatMap((id) => {
+        const live = index.find((entry) => entry.id === id);
+        if (live !== undefined) return [live];
+        const kept = $.model.retained.find((entry) => entry.id === id);
+        return kept !== undefined && AsyncResult.isSuccess(samplesOf($.queries.samples, kept))
+          ? [kept]
+          : [];
+      });
+      return { retained };
+    },
+  },
+  subscriptions: ({ model, props, queries }) => {
+    const records = viewedRecords(props.ids, latest(queries.snapshots, []), model.retained);
     const entries = viewEntries(partitionByCompatibility(records).compatible, queries.samples);
     return [
       Subscription.make("snapshotView", viewKey(entries), () =>
@@ -100,11 +131,10 @@ export const SnapshotViewer = Html.component({
       ),
     ];
   },
-  view: (h) => {
+  view: (h, model) => {
     const ids = h.props.ids;
     const indexKnown = Option.isSome(AsyncResult.value(h.queries.snapshots));
-    const index = latest(h.queries.snapshots, []);
-    const records = viewedRecords(ids, index);
+    const records = viewedRecords(ids, latest(h.queries.snapshots, []), model.retained);
     const { compatible, incompatible } = partitionByCompatibility(records);
     const channelCount = compatible.reduce(
       (max, record) => Math.max(max, record.sample.channelCount),
@@ -114,7 +144,7 @@ export const SnapshotViewer = Html.component({
     const issues = [
       ...(indexKnown
         ? ids
-            .filter((id) => !index.some((record) => record.id === id))
+            .filter((id) => !records.some((record) => record.id === id))
             .map((id) => `Unknown snapshot id ${id}`)
         : []),
       ...records.flatMap((record) => {

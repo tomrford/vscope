@@ -1,7 +1,7 @@
 import { errorReason, makeRuntimeRpcClient, runtimeRpcSocketUrl } from "@vscope/shared";
 import { Cause, Context, Effect, Layer, Schema, Stream, SubscriptionRef } from "effect";
 import { RpcClient } from "effect/rpc";
-import { Component } from "effect/ui";
+import { Command, Component } from "effect/ui";
 import { Toaster } from "effect/ui/kit";
 
 export type RuntimeRpc = Effect.Success<ReturnType<typeof makeRuntimeRpcClient>>;
@@ -25,9 +25,6 @@ export class RuntimeConnection extends Context.Service<
   RuntimeConnection,
   { readonly status: SubscriptionRef.SubscriptionRef<LinkStatus> }
 >()("@vscope/ui/RuntimeConnection") {
-  // The status ref and the hooks that write it. The protocol runs `onConnect`
-  // once the socket opens and `onDisconnect` after every attempt ends, failed
-  // opens included.
   static readonly make = Effect.gen(function* () {
     const status = yield* SubscriptionRef.make<LinkStatus>("connecting");
     const hooks = RpcClient.ConnectionHooks.of({
@@ -37,7 +34,6 @@ export class RuntimeConnection extends Context.Service<
     return { connection: RuntimeConnection.of({ status }), hooks };
   });
 
-  // Each change of the status, starting with the current one.
   static readonly changes = (connection: RuntimeConnection["Service"]) =>
     SubscriptionRef.changes(connection.status).pipe(Stream.changes);
 }
@@ -56,33 +52,36 @@ export const RuntimeClientLive: Layer.Layer<RuntimeClient | RuntimeConnection> =
     }),
   );
 
+// Typed failure kept in the Command error channel so Effect UI's query cache
+// sees Exit.Failure and rolls back optimistic patches while Toaster notifies.
+export class RpcFailed extends Schema.TaggedError<RpcFailed>()("RpcFailed", {
+  reason: Schema.String,
+}) {}
+
 export interface FailureToast<Args> {
   readonly id: string | ((args: Args) => string);
   readonly title: string | ((args: Args) => string);
 }
 
-// Runs an RPC effect bounded by a timeout; on failure posts an error toast via
-// Toaster and returns Component.noop, on success returns onSuccess().
-export const runWithToast = <Msg>(
+export const runWithToast = (
   effect: Effect.Effect<unknown, unknown>,
   toast: { readonly id: string; readonly title: string },
-  onSuccess: () => Msg,
-): Effect.Effect<Msg | Component.Noop, never, Toaster> =>
+): Effect.Effect<void, RpcFailed, Toaster> =>
   Toaster.use((toaster) =>
     effect.pipe(
       Effect.timeout("15 seconds"),
-      Effect.matchCauseEffect({
-        onSuccess: (): Effect.Effect<Msg | Component.Noop> => Effect.succeed(onSuccess()),
-        onFailure: (cause): Effect.Effect<Msg | Component.Noop> =>
-          toaster
-            .add({
-              id: toast.id,
-              title: toast.title,
-              description: errorReason(Cause.squash(cause)),
-              type: "error",
-              priority: "high",
-            })
-            .pipe(Effect.as(Component.noop)),
+      Effect.asVoid,
+      Effect.catchCause((cause) => {
+        const reason = errorReason(Cause.squash(cause));
+        return toaster
+          .add({
+            id: toast.id,
+            title: toast.title,
+            description: reason,
+            type: "error",
+            priority: "high",
+          })
+          .pipe(Effect.andThen(Effect.fail(new RpcFailed({ reason }))));
       }),
     ),
   );
@@ -92,8 +91,8 @@ const resolveToast = <Args>(failure: FailureToast<Args>, args: Args) => ({
   title: typeof failure.title === "function" ? failure.title(args) : failure.title,
 });
 
-// Silent Command body over RuntimeClient: posts an error toast on failure and
-// sends no message back to the component.
+// Command body over RuntimeClient: bounded by a timeout, posts an error toast
+// and fails with RpcFailed so any optimistic query patch rolls back.
 export const rpcCommand = <Args>(
   call: (rpc: RuntimeRpc, args: Args) => Effect.Effect<unknown, unknown>,
   failure: FailureToast<Args>,
@@ -102,25 +101,20 @@ export const rpcCommand = <Args>(
     const rpc = yield* RuntimeClient;
     const toaster = yield* Toaster;
     return (args: Args) =>
-      runWithToast(call(rpc, args), resolveToast(failure, args), () => Component.noop).pipe(
+      runWithToast(call(rpc, args), resolveToast(failure, args)).pipe(
         Effect.provideService(Toaster, toaster),
-        Effect.asVoid,
       );
   });
 
-// Command body that notifies the component on success (for example to close a
-// form popover) and leaves it untouched with a toast on failure so edits stay
-// on screen.
-export const rpcAction = <Args, Msg>(
-  call: (rpc: RuntimeRpc, args: Args) => Effect.Effect<unknown, unknown>,
-  failure: FailureToast<Args>,
-  onSuccess: (args: Args) => Msg,
-) =>
-  Effect.gen(function* () {
-    const rpc = yield* RuntimeClient;
-    const toaster = yield* Toaster;
-    return (args: Args) =>
-      runWithToast(call(rpc, args), resolveToast(failure, args), () => onSuccess(args)).pipe(
-        Effect.provideService(Toaster, toaster),
-      );
+// Maps an RpcFailed command to Component.noop on both outcomes (toast already sent).
+export const quiet = Command.match<void, RpcFailed, Component.Noop, Component.Noop>({
+  onSuccess: () => Component.noop,
+  onFailure: () => Component.noop,
+});
+
+// Maps an RpcFailed command to `message` on success and Component.noop on failure.
+export const onOk = <M>(message: M) =>
+  Command.match<void, RpcFailed, M, Component.Noop>({
+    onSuccess: () => message,
+    onFailure: () => Component.noop,
   });

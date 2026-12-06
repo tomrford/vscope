@@ -33,9 +33,12 @@ export const runtimeApp = (
     logs: [],
   });
 
-export const device = (connected: boolean, options: { readonly rtCount?: number } = {}) =>
+export const device = (
+  connected: boolean,
+  options: { readonly path?: string; readonly rtCount?: number } = {},
+) =>
   RuntimeActiveDevice.make({
-    path: "/dev/tty.test",
+    path: options.path ?? "/dev/tty.test",
     deviceName: "test-device",
     connected,
     info: RuntimeDeviceInfo.make({

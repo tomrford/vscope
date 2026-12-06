@@ -1,9 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 import { DEFAULT_SETTINGS, RuntimeSettingsPatchRequest, Settings } from "@vscope/shared";
 import { Effect, Option } from "effect";
-import { Component } from "effect/ui";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator, Story } from "effect/ui/testing";
+
+import { RpcFailed } from "../client.ts";
 
 import { runtimeApp } from "../testFixtures.ts";
 import {
@@ -66,13 +67,13 @@ describe("SettingsControl", () => {
           network: { port: 6000 },
         }),
       });
-      // Failure leaves the edited dialog open; Applied closes it.
-      s.resolve(PatchSettings, Component.noop);
+      // Failure leaves the edited dialog open; success closes it.
+      s.fail(PatchSettings, new RpcFailed({ reason: "disk full" }));
       expect(s.model.form?.values.port).toBe("6000");
 
       s.send(SettingsControlMessage.Submitted())
         .expectExact(PatchSettings)
-        .resolve(PatchSettings, SettingsControlMessage.Applied());
+        .resolve(PatchSettings, undefined);
       expect(s.model.form).toBeNull();
     }),
   );
