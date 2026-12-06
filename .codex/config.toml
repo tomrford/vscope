@@ -1,6 +1,6 @@
 [mcp_servers.foldkit-devtools]
-command = "pnpm"
-args = ["exec", "foldkit-devtools-mcp"]
+command = "bun"
+args = ["x", "--no-install", "foldkit-devtools-mcp"]
 
 [mcp_servers.foldkit-devtools.env]
 FOLDKIT_DEVTOOLS_MCP_HOST = "localhost"

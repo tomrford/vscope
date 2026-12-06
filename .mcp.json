@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "foldkit": {
-      "command": "pnpm",
-      "args": ["exec", "foldkit-devtools-mcp"],
+      "command": "bun",
+      "args": ["x", "--no-install", "foldkit-devtools-mcp"],
       "env": {
         "FOLDKIT_DEVTOOLS_MCP_HOST": "localhost",
         "FOLDKIT_DEVTOOLS_MCP_PORT": "9988"

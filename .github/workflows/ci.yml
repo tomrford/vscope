@@ -19,9 +19,7 @@ jobs:
         with:
           node-version: 24
 
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 11.5.1
+      - uses: oven-sh/setup-bun@v2
 
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run check
+      - run: bun install --frozen-lockfile
+      - run: bun run check

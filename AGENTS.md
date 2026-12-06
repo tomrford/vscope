@@ -4,13 +4,13 @@ Local daemon and browser UI for embedded-device debugging.
 
 ## Commands
 
-Use the Nix development environment (`flake.nix` / `.envrc`), which provides Node.js 24 and pnpm (matching `package.json`).
+Use Node.js 24 and Bun 1.4.4 or later. Bun is the package manager and dev tooling; the shipped runtime is Node.js.
 Node.js 26.4 and later can stall serialport callbacks on Windows; see [upstream issue #3148](https://github.com/serialport/node-serialport/issues/3148).
 
 ```sh
-nix develop -c pnpm install --frozen-lockfile
-nix develop -c pnpm run dev:ui
-nix develop -c pnpm run check
+bun install --frozen-lockfile
+bun run dev:ui
+bun run check
 ```
 
 Run `check` before handoff.

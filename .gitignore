@@ -3,6 +3,5 @@ dist/
 out/
 .DS_Store
 *.log
-.direnv/
 .repos/
 .claude/settings.local.json
