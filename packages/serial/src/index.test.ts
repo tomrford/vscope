@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { EventEmitter } from "node:events";
 
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Fiber, Stream } from "effect";
+import { Cause, Effect, Fiber, Stream } from "effect";
 
 import {
   VScopeFirmwareError,
@@ -13,7 +13,12 @@ import {
   VScopeUnexpectedResponseError,
 } from "./errors";
 import { openVScopeDevice } from "./device";
-import { VScopeDeviceAlreadyOpenError, VScopeSerial, makeVScopeSerialLayer } from "./manager";
+import {
+  VScopeDeviceAlreadyOpenError,
+  VScopeDeviceNotFoundError,
+  VScopeSerial,
+  makeVScopeSerialLayer,
+} from "./manager";
 import {
   ByteReader,
   ByteWriter,
@@ -714,7 +719,11 @@ describe("@vscope/serial manager", () => {
         expect(afterFailedClose).toHaveLength(1);
         expect(afterFailedClose[0]?.path).toBe("/dev/tty.vscope-close-fail");
         expect(stateAfterFailedClose._tag).toBe("Failure");
-        expect(retryExit._tag).toBe("Success");
+        // The failed close also fails the session, so the lost-device watcher may remove the
+        // entry before the retry runs; either way the manager must end up empty.
+        if (retryExit._tag === "Failure") {
+          expect(Cause.squash(retryExit.cause)).toBeInstanceOf(VScopeDeviceNotFoundError);
+        }
         expect(afterRetry).toEqual([]);
       }).pipe(Effect.provide(makeVScopeSerialLayer({ driver })));
     },

@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 
-export class PersistenceOpenError extends Schema.TaggedErrorClass<PersistenceOpenError>()(
+export class PersistenceOpenError extends Schema.TaggedError<PersistenceOpenError>()(
   "PersistenceOpenError",
   {
     path: Schema.String,
@@ -9,7 +9,7 @@ export class PersistenceOpenError extends Schema.TaggedErrorClass<PersistenceOpe
   },
 ) {}
 
-export class PersistenceMigrationError extends Schema.TaggedErrorClass<PersistenceMigrationError>()(
+export class PersistenceMigrationError extends Schema.TaggedError<PersistenceMigrationError>()(
   "PersistenceMigrationError",
   {
     migration: Schema.String,
@@ -18,7 +18,7 @@ export class PersistenceMigrationError extends Schema.TaggedErrorClass<Persisten
   },
 ) {}
 
-export class PersistenceQueryError extends Schema.TaggedErrorClass<PersistenceQueryError>()(
+export class PersistenceQueryError extends Schema.TaggedError<PersistenceQueryError>()(
   "PersistenceQueryError",
   {
     operation: Schema.String,
@@ -27,7 +27,7 @@ export class PersistenceQueryError extends Schema.TaggedErrorClass<PersistenceQu
   },
 ) {}
 
-export class PersistenceValidationError extends Schema.TaggedErrorClass<PersistenceValidationError>()(
+export class PersistenceValidationError extends Schema.TaggedError<PersistenceValidationError>()(
   "PersistenceValidationError",
   {
     operation: Schema.String,
@@ -36,7 +36,7 @@ export class PersistenceValidationError extends Schema.TaggedErrorClass<Persiste
   },
 ) {}
 
-export class SnapshotNotFoundError extends Schema.TaggedErrorClass<SnapshotNotFoundError>()(
+export class SnapshotNotFoundError extends Schema.TaggedError<SnapshotNotFoundError>()(
   "SnapshotNotFoundError",
   {
     id: Schema.String,

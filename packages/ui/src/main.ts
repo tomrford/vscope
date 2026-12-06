@@ -8,54 +8,11 @@ import {
   type SnapshotRecord,
 } from "@vscope/shared";
 import { Effect, Match, Option, Schema } from "effect";
-import type { Document, Html } from "foldkit/html";
-import { html } from "foldkit/html";
+import type { Document, Html, HtmlBuilder } from "foldkit/html";
 import * as Mount from "foldkit/mount";
 
-import {
-  ActivityClearRequested,
-  ChannelMapChanged,
-  ConnectRequested,
-  DisconnectRequested,
-  LivePlotMounted,
-  MenuClosed,
-  MenuToggled,
-  Model,
-  RefreshPortsRequested,
-  RtValueChanged,
-  RtValueCommitted,
-  RunRequested,
-  SaveSnapshotRequested,
-  SelectedPortChanged,
-  SetChannelMapRequested,
-  SetTimingRequested,
-  SetTriggerRequested,
-  SettingsApplyRequested,
-  SettingsDataBitsChanged,
-  SettingsDtrToggled,
-  SettingsParityChanged,
-  SettingsRtsToggled,
-  SettingsStopBitsChanged,
-  SettingsTextChanged,
-  SettingsThemeChanged,
-  SnapshotCompareToggled,
-  SnapshotDeleteConfirmed,
-  SnapshotDeleteToggled,
-  SnapshotFavoriteChanged,
-  SnapshotLabelChanged,
-  SnapshotPlotMounted,
-  StopRequested,
-  TimingPreTriggerChanged,
-  TimingTotalChanged,
-  TriggerChannelChanged,
-  TriggerModeChanged,
-  TriggerRequested,
-  TriggerThresholdChanged,
-  init,
-  resolvedTheme,
-  update,
-} from "./model.ts";
-import type { MenuId, Message } from "./model.ts";
+import { Message, Model, init, resolvedTheme, update } from "./model.ts";
+import type { MenuId } from "./model.ts";
 import { acquireLivePlot, channelColor, releaseLivePlot } from "./liveplot.ts";
 import { liveHref, routeSnapshotIds, snapshotsHref, type SnapshotsRoute } from "./route.ts";
 import {
@@ -68,10 +25,9 @@ import {
 import { appStyles, sx } from "./styles.ts";
 import { darkColors, darkShadows } from "./theme.stylex.ts";
 
-export { Model, init, update };
-export type { Message };
+export { Message, Model, init, update };
 
-type H = ReturnType<typeof html<Message>>;
+type H = HtmlBuilder<Message>;
 type ButtonVariant = "default" | "primary" | "run" | "stop" | "active";
 type ControlWidth = keyof typeof controlWidths;
 
@@ -79,29 +35,23 @@ const triggerModes: ReadonlyArray<TriggerMode> = TriggerMode.literals;
 const themes: ReadonlyArray<Theme> = Theme.literals;
 const parities: ReadonlyArray<SerialParity> = SerialParity.literals;
 
-const MountLivePlot = Mount.define(
-  "MountLivePlot",
-  { channel: Schema.Int },
-  LivePlotMounted,
-)(
-  ({ channel }) =>
-    (element) =>
-      Effect.acquireRelease(acquireLivePlot(element, channel), releaseLivePlot).pipe(
-        Effect.as(LivePlotMounted()),
-      ),
-);
+const MountLivePlot = Mount.define("MountLivePlot", {
+  args: { channel: Schema.Int },
+  messages: [Message.LivePlotMounted],
+  execute: ({ element, channel }) =>
+    Effect.acquireRelease(acquireLivePlot(element, channel), releaseLivePlot).pipe(
+      Effect.as(Message.LivePlotMounted()),
+    ),
+});
 
-const MountSnapshotPlot = Mount.define(
-  "MountSnapshotPlot",
-  { channel: Schema.Int },
-  SnapshotPlotMounted,
-)(
-  ({ channel }) =>
-    (element) =>
-      Effect.acquireRelease(acquireSnapshotPlot(element, channel), releaseSnapshotPlot).pipe(
-        Effect.as(SnapshotPlotMounted()),
-      ),
-);
+const MountSnapshotPlot = Mount.define("MountSnapshotPlot", {
+  args: { channel: Schema.Int },
+  messages: [Message.SnapshotPlotMounted],
+  execute: ({ element, channel }) =>
+    Effect.acquireRelease(acquireSnapshotPlot(element, channel), releaseSnapshotPlot).pipe(
+      Effect.as(Message.SnapshotPlotMounted()),
+    ),
+});
 
 const isConnected = (model: Model): boolean =>
   model.linkUp && model.activeDevice?.connected === true;
@@ -219,7 +169,7 @@ const viewConnection = (model: Model, h: H): Html => {
     : active && selectedIsActive
       ? "Reconnect"
       : "Connect";
-  const action = connectedToSelection ? DisconnectRequested() : ConnectRequested();
+  const action = connectedToSelection ? Message.DisconnectRequested() : Message.ConnectRequested();
   const selectorLabel = selectedIsActive
     ? `${active.deviceName} · ${model.selectedPort}`
     : selectedPort
@@ -235,7 +185,7 @@ const viewConnection = (model: Model, h: H): Html => {
           h.button(
             [
               h.Type("button"),
-              h.OnClick(MenuToggled({ menu: "ports" })),
+              h.OnClick(Message.MenuToggled({ menu: "ports" })),
               h.Disabled(!model.linkUp || isBusy(model)),
               h.Title(model.selectedPort || "Select a serial port"),
               ...sx(
@@ -269,7 +219,7 @@ const viewPortsPopover = (model: Model, h: H): Html =>
         [...sx(h, appStyles.popoverHeader)],
         [
           h.span([...sx(h, appStyles.cardTitle)], ["Available ports"]),
-          viewButton(h, "Refresh", RefreshPortsRequested(), {
+          viewButton(h, "Refresh", Message.RefreshPortsRequested(), {
             small: true,
             disabled: isBusy(model),
           }),
@@ -329,7 +279,7 @@ const viewPortRow = (model: Model, port: RuntimePortInfo, h: H): Html => {
           h.button(
             [
               h.Type("button"),
-              h.OnClick(SelectedPortChanged({ path: port.path })),
+              h.OnClick(Message.SelectedPortChanged({ path: port.path })),
               h.Disabled(isBusy(model)),
               ...sx(
                 h,
@@ -442,7 +392,7 @@ const viewActivityPopover = (model: Model, h: H): Html => {
               ),
             ],
           ),
-          viewButton(h, "Clear", ActivityClearRequested(), {
+          viewButton(h, "Clear", Message.ActivityClearRequested(), {
             small: true,
             disabled: activity.length === 0 || isBusy(model),
           }),
@@ -497,7 +447,7 @@ const viewActivityMenuButton = (model: Model, h: H): Html => {
       h.button(
         [
           h.Type("button"),
-          h.OnClick(MenuToggled({ menu: "activity" })),
+          h.OnClick(Message.MenuToggled({ menu: "activity" })),
           h.AriaLabel(label),
           h.AriaExpanded(open),
           h.AriaHasPopup("dialog"),
@@ -537,12 +487,12 @@ const viewRunStopButton = (model: Model, h: H): Html => {
   const state = deviceState(model);
   const stopsDevice = state === "running" || state === "acquiring";
   return stopsDevice
-    ? viewButton(h, "Stop", StopRequested(), {
+    ? viewButton(h, "Stop", Message.StopRequested(), {
         variant: "stop",
         disabled: !canStop(model),
         width: "runStop",
       })
-    : viewButton(h, "Run", RunRequested(), {
+    : viewButton(h, "Run", Message.RunRequested(), {
         variant: "run",
         disabled: !canRun(model),
         width: "runStop",
@@ -557,7 +507,7 @@ const viewDock = (model: Model, h: H): Html =>
         [...sx(h, appStyles.dockGroup)],
         [
           viewRunStopButton(model, h),
-          viewButton(h, "Trigger", TriggerRequested(), {
+          viewButton(h, "Trigger", Message.TriggerRequested(), {
             disabled: !canTrigger(model),
             title: "Force a capture while running",
             width: "triggerAction",
@@ -624,7 +574,7 @@ const viewMenuButton = (
   return h.div(
     [...sx(h, appStyles.popoverAnchor)],
     [
-      viewButton(h, label, MenuToggled({ menu }), {
+      viewButton(h, label, Message.MenuToggled({ menu }), {
         variant: model.openMenu === menu ? "active" : "default",
         disabled: (options.disabled ?? false) || (requiresDevice && !isConnected(model)),
         width: options.width,
@@ -654,14 +604,14 @@ const viewTimingPopover = (model: Model, h: H): Html =>
         [...sx(h, appStyles.popoverRow)],
         [
           viewField(h, "Total", model.timingTotalSecondsDraft, (value) =>
-            TimingTotalChanged({ value }),
+            Message.TimingTotalChanged({ value }),
           ),
           viewField(h, "Pre-trigger", model.timingPreTriggerSecondsDraft, (value) =>
-            TimingPreTriggerChanged({ value }),
+            Message.TimingPreTriggerChanged({ value }),
           ),
         ],
       ),
-      viewButton(h, "Apply", SetTimingRequested(), {
+      viewButton(h, "Apply", Message.SetTimingRequested(), {
         variant: "primary",
         disabled: !canConfigure(model),
         title: "Editable while halted",
@@ -684,7 +634,7 @@ const viewTriggerPopover = (model: Model, h: H): Html => {
             [
               ...sx(h, appStyles.controlShape, appStyles.select),
               h.Attribute("value", model.triggerChannelDraft),
-              h.OnChange((value) => TriggerChannelChanged({ value })),
+              h.OnChange((value) => Message.TriggerChannelChanged({ value })),
             ],
             channelMap.map((variableIndex, channel) =>
               h.option(
@@ -700,7 +650,7 @@ const viewTriggerPopover = (model: Model, h: H): Html => {
         ],
       ),
       viewField(h, "Threshold", model.triggerThresholdDraft, (value) =>
-        TriggerThresholdChanged({ value }),
+        Message.TriggerThresholdChanged({ value }),
       ),
       h.label(
         [...sx(h, appStyles.field)],
@@ -710,7 +660,7 @@ const viewTriggerPopover = (model: Model, h: H): Html => {
             [
               ...sx(h, appStyles.controlShape, appStyles.select),
               h.Attribute("value", model.triggerModeDraft),
-              h.OnChange((mode) => TriggerModeChanged({ mode: parseTriggerMode(mode) })),
+              h.OnChange((mode) => Message.TriggerModeChanged({ mode: parseTriggerMode(mode) })),
             ],
             triggerModes.map((mode) =>
               h.option(
@@ -725,7 +675,7 @@ const viewTriggerPopover = (model: Model, h: H): Html => {
           ),
         ],
       ),
-      viewButton(h, "Apply", SetTriggerRequested(), {
+      viewButton(h, "Apply", Message.SetTriggerRequested(), {
         variant: "primary",
         disabled: !canConfigureTrigger(model),
         title: "Editable while halted or running",
@@ -751,7 +701,7 @@ const viewChannelsPopover = (model: Model, h: H): Html => {
                 [
                   ...sx(h, appStyles.controlShape, appStyles.select),
                   h.Attribute("value", value),
-                  h.OnChange((next) => ChannelMapChanged({ channel, value: next })),
+                  h.OnChange((next) => Message.ChannelMapChanged({ channel, value: next })),
                   h.Disabled(!canConfigure(model)),
                 ],
                 variables.map((name, variable) =>
@@ -769,7 +719,7 @@ const viewChannelsPopover = (model: Model, h: H): Html => {
           ),
         ),
       ),
-      viewButton(h, "Apply channel map", SetChannelMapRequested(), {
+      viewButton(h, "Apply channel map", Message.SetChannelMapRequested(), {
         variant: "primary",
         disabled: !canConfigure(model),
       }),
@@ -795,7 +745,7 @@ const viewRtDialog = (model: Model, h: H): Html => {
               ),
             ],
           ),
-          viewButton(h, "Close", MenuClosed(), { small: true }),
+          viewButton(h, "Close", Message.MenuClosed(), { small: true }),
         ],
       ),
       model.rtValueDrafts.length === 0
@@ -811,8 +761,8 @@ const viewRtDialog = (model: Model, h: H): Html => {
                     h.Attribute("type", "number"),
                     ...sx(h, appStyles.controlShape, appStyles.input),
                     h.Value(value),
-                    h.OnInput((next) => RtValueChanged({ index, value: next })),
-                    h.OnChange((next) => RtValueCommitted({ index, value: next })),
+                    h.OnInput((next) => Message.RtValueChanged({ index, value: next })),
+                    h.OnChange((next) => Message.RtValueCommitted({ index, value: next })),
                     h.Disabled(!canWriteRt(model)),
                   ]),
                 ],
@@ -857,7 +807,7 @@ const viewSettingsSelect = (
 const viewSettingsTextField = (
   h: H,
   label: string,
-  field: Parameters<typeof SettingsTextChanged>[0]["field"],
+  field: Parameters<typeof Message.SettingsTextChanged>[0]["field"],
   value: string,
   type: "number" | "text" = "number",
 ): Html =>
@@ -869,7 +819,7 @@ const viewSettingsTextField = (
         h.Attribute("type", type),
         ...sx(h, appStyles.controlShape, appStyles.input),
         h.Value(value),
-        h.OnInput((next) => SettingsTextChanged({ field, value: next })),
+        h.OnInput((next) => Message.SettingsTextChanged({ field, value: next })),
       ]),
     ],
   );
@@ -910,8 +860,8 @@ const viewSettingsDialog = (model: Model, h: H): Html => {
           h.div(
             [...sx(h, appStyles.cluster)],
             [
-              viewButton(h, "Cancel", MenuClosed(), { small: true }),
-              viewButton(h, "Apply", SettingsApplyRequested(), {
+              viewButton(h, "Cancel", Message.MenuClosed(), { small: true }),
+              viewButton(h, "Apply", Message.SettingsApplyRequested(), {
                 variant: "primary",
                 small: true,
                 disabled: isBusy(model),
@@ -932,7 +882,7 @@ const viewSettingsDialog = (model: Model, h: H): Html => {
                 value: theme,
                 label: theme[0]?.toUpperCase() + theme.slice(1),
               })),
-              (value) => SettingsThemeChanged({ theme: parseTheme(value) }),
+              (value) => Message.SettingsThemeChanged({ theme: parseTheme(value) }),
             ),
           ]),
           viewSettingsSection(h, "Live view", [
@@ -957,26 +907,26 @@ const viewSettingsDialog = (model: Model, h: H): Html => {
                   "Data bits",
                   String(draft.dataBits),
                   [5, 6, 7, 8].map((value) => ({ value: String(value), label: String(value) })),
-                  (value) => SettingsDataBitsChanged({ dataBits: parseDataBits(value) }),
+                  (value) => Message.SettingsDataBitsChanged({ dataBits: parseDataBits(value) }),
                 ),
                 viewSettingsSelect(
                   h,
                   "Stop bits",
                   String(draft.stopBits),
                   [1, 1.5, 2].map((value) => ({ value: String(value), label: String(value) })),
-                  (value) => SettingsStopBitsChanged({ stopBits: parseStopBits(value) }),
+                  (value) => Message.SettingsStopBitsChanged({ stopBits: parseStopBits(value) }),
                 ),
                 viewSettingsSelect(
                   h,
                   "Parity",
                   draft.parity,
                   parities.map((parity) => ({ value: parity, label: parity })),
-                  (value) => SettingsParityChanged({ parity: parseParity(value) }),
+                  (value) => Message.SettingsParityChanged({ parity: parseParity(value) }),
                 ),
               ],
             ),
-            viewSettingsCheckbox(h, "Assert DTR", draft.dtr, SettingsDtrToggled()),
-            viewSettingsCheckbox(h, "Assert RTS", draft.rts, SettingsRtsToggled()),
+            viewSettingsCheckbox(h, "Assert DTR", draft.dtr, Message.SettingsDtrToggled()),
+            viewSettingsCheckbox(h, "Assert RTS", draft.rts, Message.SettingsRtsToggled()),
           ]),
           viewSettingsSection(h, "Polling", [
             h.p(
@@ -1034,17 +984,19 @@ const viewSaveSnapshotPopover = (model: Model, h: H): Html => {
       h.input([
         ...sx(h, appStyles.controlShape, appStyles.input),
         h.Value(model.snapshotLabelDraft),
-        h.OnInput((value) => SnapshotLabelChanged({ value })),
+        h.OnInput((value) => Message.SnapshotLabelChanged({ value })),
         h.OnKeyDownPreventDefault((key) =>
-          key === "Enter" && canSubmit ? Option.some(SaveSnapshotRequested()) : Option.none(),
+          key === "Enter" && canSubmit
+            ? Option.some(Message.SaveSnapshotRequested())
+            : Option.none(),
         ),
         h.Placeholder("Insert name"),
       ]),
       h.div(
         [...sx(h, appStyles.popoverActions)],
         [
-          viewButton(h, "Cancel", MenuClosed()),
-          viewButton(h, "OK", SaveSnapshotRequested(), {
+          viewButton(h, "Cancel", Message.MenuClosed()),
+          viewButton(h, "OK", Message.SaveSnapshotRequested(), {
             variant: "primary",
             disabled: !canSubmit,
           }),
@@ -1131,7 +1083,7 @@ const viewDeleteButton = (model: Model, h: H, id: PersistentId, label: string): 
       h.button(
         [
           h.Type("button"),
-          h.OnClick(SnapshotDeleteToggled({ id })),
+          h.OnClick(Message.SnapshotDeleteToggled({ id })),
           h.Disabled(isBusy(model)),
           h.AriaLabel(actionLabel),
           h.AriaExpanded(confirming),
@@ -1153,8 +1105,8 @@ const viewDeleteButton = (model: Model, h: H, id: PersistentId, label: string): 
               h.div(
                 [...sx(h, appStyles.popoverActions)],
                 [
-                  viewButton(h, "Cancel", SnapshotDeleteToggled({ id }), { small: true }),
-                  viewButton(h, "Delete", SnapshotDeleteConfirmed({ id }), {
+                  viewButton(h, "Cancel", Message.SnapshotDeleteToggled({ id }), { small: true }),
+                  viewButton(h, "Delete", Message.SnapshotDeleteConfirmed({ id }), {
                     variant: "stop",
                     small: true,
                     disabled: isBusy(model),
@@ -1198,7 +1150,7 @@ const viewSnapshotsDialog = (model: Model, h: H): Html =>
                     { primary: true, small: true },
                   )
                 : null,
-              viewButton(h, "Close", MenuClosed(), { small: true }),
+              viewButton(h, "Close", Message.MenuClosed(), { small: true }),
             ],
           ),
         ],
@@ -1269,7 +1221,7 @@ const viewSnapshotsDialog = (model: Model, h: H): Html =>
                                 h.Attribute("type", "checkbox"),
                                 h.Checked(selected),
                                 h.Disabled(!compatible),
-                                h.OnClick(SnapshotCompareToggled({ id: snapshot.id })),
+                                h.OnClick(Message.SnapshotCompareToggled({ id: snapshot.id })),
                                 h.Title(
                                   compatible
                                     ? `Select ${snapshot.label} for comparison`
@@ -1310,7 +1262,7 @@ const viewSnapshotsDialog = (model: Model, h: H): Html =>
                                     h,
                                     snapshot.label,
                                     snapshot.favorite,
-                                    SnapshotFavoriteChanged({
+                                    Message.SnapshotFavoriteChanged({
                                       id: snapshot.id,
                                       favorite: !snapshot.favorite,
                                     }),
@@ -1496,7 +1448,7 @@ const viewLiveContent = (model: Model, h: H): ReadonlyArray<Html | null> => [
     ? h.button(
         [
           h.Type("button"),
-          h.OnClick(MenuClosed()),
+          h.OnClick(Message.MenuClosed()),
           h.AriaLabel("Close menu"),
           ...sx(h, appStyles.backdrop),
         ],
@@ -1505,8 +1457,7 @@ const viewLiveContent = (model: Model, h: H): ReadonlyArray<Html | null> => [
     : null,
 ];
 
-export const view = (model: Model): Document => {
-  const h = html<Message>();
+export const view = (model: Model, h: H): Document => {
   const dark = resolvedTheme(model) === "dark";
   const page = Match.value(model.route).pipe(
     Match.withReturnType<{

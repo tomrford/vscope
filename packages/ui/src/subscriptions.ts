@@ -2,19 +2,7 @@ import { Cause, Effect, Schedule, Schema, Stream } from "effect";
 import * as Subscription from "foldkit/subscription";
 
 import { RuntimeClient, type RuntimeRpc } from "./client.ts";
-import {
-  ActiveDeviceChanged,
-  AppChanged,
-  DeviceConfigChanged,
-  DeviceStatusReceived,
-  FrameReceived,
-  RuntimeLinkDown,
-  SystemThemeChanged,
-  resolvedTheme,
-  SnapshotsChanged,
-  type Message,
-  type Model,
-} from "./model.ts";
+import { Message, resolvedTheme, type Model } from "./model.ts";
 import { ingestLiveFrame, resetLivePlot, setLivePlotTheme } from "./liveplot.ts";
 import { routeSnapshotIds } from "./route.ts";
 import {
@@ -87,7 +75,7 @@ const liveFacet = <A, E>(
     Stream.catchCause((cause) =>
       Cause.hasInterrupts(cause)
         ? Stream.failCause(cause)
-        : Stream.concat(Stream.make(RuntimeLinkDown()), Stream.fail(linkLost)),
+        : Stream.concat(Stream.make(Message.RuntimeLinkDown()), Stream.fail(linkLost)),
     ),
     // SubscriptionRefs replay their current value when this reopens.
     Stream.retry(Schedule.spaced("1 second")),
@@ -104,9 +92,9 @@ export const subscriptions = Subscription.make<Model, Message, RuntimeClient>()(
       dependenciesToStream: () => {
         const query = globalThis.matchMedia("(prefers-color-scheme: dark)");
         return Stream.concat(
-          Stream.make(SystemThemeChanged({ dark: query.matches })),
+          Stream.make(Message.SystemThemeChanged({ dark: query.matches })),
           Stream.fromEventListener<MediaQueryListEvent>(query, "change").pipe(
-            Stream.map((event) => SystemThemeChanged({ dark: event.matches })),
+            Stream.map((event) => Message.SystemThemeChanged({ dark: event.matches })),
           ),
         );
       },
@@ -132,7 +120,7 @@ export const subscriptions = Subscription.make<Model, Message, RuntimeClient>()(
       dependenciesToStream: () =>
         liveFacet(
           (rpc) => rpc["runtime.app"](),
-          (app) => AppChanged({ app }),
+          (app) => Message.AppChanged({ app }),
         ),
     },
   ),
@@ -143,7 +131,7 @@ export const subscriptions = Subscription.make<Model, Message, RuntimeClient>()(
       dependenciesToStream: () =>
         liveFacet(
           (rpc) => rpc["device.active"](),
-          (device) => ActiveDeviceChanged({ device }),
+          (device) => Message.ActiveDeviceChanged({ device }),
         ),
     },
   ),
@@ -154,7 +142,7 @@ export const subscriptions = Subscription.make<Model, Message, RuntimeClient>()(
       dependenciesToStream: () =>
         liveFacet(
           (rpc) => rpc["device.config"](),
-          (config) => DeviceConfigChanged({ config }),
+          (config) => Message.DeviceConfigChanged({ config }),
         ),
     },
   ),
@@ -165,7 +153,7 @@ export const subscriptions = Subscription.make<Model, Message, RuntimeClient>()(
       dependenciesToStream: () =>
         liveFacet(
           (rpc) => rpc["device.status"](),
-          (status) => DeviceStatusReceived({ status }),
+          (status) => Message.DeviceStatusReceived({ status }),
         ),
     },
   ),
@@ -176,7 +164,7 @@ export const subscriptions = Subscription.make<Model, Message, RuntimeClient>()(
       dependenciesToStream: () =>
         liveFacet(
           (rpc) => rpc["snapshots.index"](),
-          (snapshots) => SnapshotsChanged({ snapshots }),
+          (snapshots) => Message.SnapshotsChanged({ snapshots }),
         ),
     },
   ),
@@ -202,7 +190,7 @@ export const subscriptions = Subscription.make<Model, Message, RuntimeClient>()(
       dependenciesToStream: ({ devicePath, labels, mapping, windowSeconds }) =>
         devicePath === null
           ? Stream.fromEffect(
-              Effect.sync(resetLivePlot).pipe(Effect.as(FrameReceived({ frame: null }))),
+              Effect.sync(resetLivePlot).pipe(Effect.as(Message.FrameReceived({ frame: null }))),
             )
           : Stream.unwrap(RuntimeClient.pipe(Effect.map((rpc) => rpc["device.frames"]()))).pipe(
               Stream.tap((frame) =>
@@ -224,7 +212,7 @@ export const subscriptions = Subscription.make<Model, Message, RuntimeClient>()(
                 duration: "1 second",
                 strategy: "enforce",
               }),
-              Stream.map((frame) => FrameReceived({ frame })),
+              Stream.map((frame) => Message.FrameReceived({ frame })),
               Stream.retry(Schedule.spaced("1 second")),
               Stream.catch(() => Stream.empty),
             ),

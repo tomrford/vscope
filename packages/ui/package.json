@@ -7,16 +7,16 @@
   "type": "module",
   "sideEffects": false,
   "dependencies": {
-    "@effect/platform-browser": "4.0.0-beta.78",
-    "@stylexjs/stylex": "0.18.3",
+    "@effect/platform-browser": "4.1.7",
+    "@stylexjs/stylex": "0.19.2",
     "@vscope/liveplot": "workspace:*",
     "@vscope/shared": "workspace:*",
-    "effect": "4.0.0-beta.78",
-    "foldkit": "0.106.0"
+    "effect": "4.1.7",
+    "foldkit": "0.171.1"
   },
   "devDependencies": {
-    "@foldkit/vite-plugin": "0.8.0",
-    "@stylexjs/unplugin": "0.18.3",
+    "@foldkit/vite-plugin": "0.29.1",
+    "@stylexjs/unplugin": "0.19.2",
     "vite": "8.4.1"
   }
 }

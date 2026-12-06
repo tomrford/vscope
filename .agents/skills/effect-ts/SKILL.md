@@ -11,7 +11,7 @@ Expert guidance for programming with the Effect library, covering error handling
 
 Before doing any other Effect-related work, check that `./.repos/effect` exists at the root of the repository where the skill is being used.
 
-If it does not exist, shallow-clone `https://github.com/Effect-TS/effect-smol` into `./.repos/effect` (gitignored) at the tag matching the `effect` version in `package.json` (e.g. `effect@4.0.0-beta.78`).
+If it does not exist, shallow-clone `https://github.com/Effect-TS/effect` into `./.repos/effect` (gitignored) at the tag matching the `effect` version in `package.json` (e.g. `effect@4.1.7`).
 
 ## Research Strategy
 
@@ -94,13 +94,13 @@ Apply these core principles when writing Effect code.
 
 When installing Effect packages in a user repository:
 
-- use `effect@beta`
+- use `effect`
 - keep all `@effect/*` packages on aligned versions
 - install only the packages needed for the user's runtime and actual task
 
 ### Version Rules
 
-- `effect` should be installed as `effect@beta`
+- use a stable `effect` release, not a beta or rc
 - if you install any `@effect/*` package, make sure all `@effect/*` packages use matching versions
 - do not mix unrelated `@effect/*` versions in the same project
 
@@ -108,7 +108,7 @@ When installing Effect packages in a user repository:
 
 Choose packages based on the runtime and the work being done.
 
-- core library: `effect@beta`
+- core library: `effect`
 - Node.js runtime needs: install the matching `@effect/platform-node`
 - browser runtime needs: install the matching `@effect/platform-browser`
 - Bun runtime needs: install the matching `@effect/platform-bun`
@@ -119,7 +119,7 @@ Install additional `@effect/*` packages only when the user task actually needs t
 
 ### Practical Rule
 
-- start with `effect@beta`
+- start with `effect`
 - add `@effect/*` packages as needed by runtime and features
 - keep the full installed Effect package set version-aligned
 

@@ -17,47 +17,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Option } from "effect";
 import * as Url from "foldkit/url";
 
-import {
-  ActivityClearRequested,
-  ActiveDeviceChanged,
-  AppChanged,
-  DeviceConfigChanged,
-  DeviceStatusReceived,
-  FrameReceived,
-  ChannelMapChanged,
-  ConnectRequested,
-  PortsLoaded,
-  PortsRescanned,
-  PortsRescanFailed,
-  RefreshPortsRequested,
-  RuntimeLinkDown,
-  RuntimeCommandFailed,
-  SaveSnapshotRequested,
-  SelectedPortChanged,
-  SnapshotDeleteConfirmed,
-  SnapshotDeleteToggled,
-  SnapshotCompareToggled,
-  SnapshotFavoriteChanged,
-  SettingsApplyRequested,
-  SettingsTextChanged,
-  SettingsThemeChanged,
-  SystemThemeChanged,
-  SnapshotLabelChanged,
-  SnapshotSamplesLoaded,
-  SnapshotsChanged,
-  SetTimingRequested,
-  SetTriggerRequested,
-  SetChannelMapRequested,
-  TimingTotalChanged,
-  RtValueChanged,
-  RtValueCommitted,
-  TriggerChannelChanged,
-  TriggerThresholdChanged,
-  MenuToggled,
-  init,
-  resolvedTheme,
-  update,
-} from "./model.ts";
+import { Message, init, resolvedTheme, update } from "./model.ts";
 
 const testUrl = Option.getOrThrow(Url.fromString("http://127.0.0.1:5173/"));
 
@@ -104,16 +64,16 @@ const comparisonSnapshot = (
 
 describe("@vscope/ui model", () => {
   it("starts offline and scans ports without marking the UI busy", () => {
-    const [model, commands] = init(testUrl);
+    const init_ = init(testUrl);
 
-    expect(model.linkUp).toBe(false);
-    expect(model.busy).toBeNull();
-    expect(model.ports).toHaveLength(0);
-    expect(commands.map((command) => command.name)).toEqual(["RefreshPorts"]);
+    expect(init_.model.linkUp).toBe(false);
+    expect(init_.model.busy).toBeNull();
+    expect(init_.model.ports).toHaveLength(0);
+    expect((init_.commands ?? []).map((command) => command.name)).toEqual(["RefreshPorts"]);
   });
 
   it("keeps recorded failures in Activity and surfaces client-side command failures", () => {
-    const [model] = init(testUrl);
+    const init_ = init(testUrl);
     const app = RuntimeAppDto.make({
       bootedAt: "2026-07-12T00:00:00.000Z",
       updatedAt: "2026-07-12T00:00:01.000Z",
@@ -130,55 +90,55 @@ describe("@vscope/ui model", () => {
       ],
       logs: [],
     });
-    const [withActivity] = update(model, AppChanged({ app }));
-    const [opened] = update(withActivity, MenuToggled({ menu: "activity" }));
-    const [clearing, commands] = update(opened, ActivityClearRequested());
-    const [recordedFailure] = update(clearing, RuntimeCommandFailed({ message: null }));
-    const [clientFailure] = update(
-      clearing,
-      RuntimeCommandFailed({ message: "activity clear request timed out" }),
+    const withActivity = update(init_.model, Message.AppChanged({ app }));
+    const opened = update(withActivity.model, Message.MenuToggled({ menu: "activity" }));
+    const clearing = update(opened.model, Message.ActivityClearRequested());
+    const recordedFailure = update(clearing.model, Message.RuntimeCommandFailed({ message: null }));
+    const clientFailure = update(
+      clearing.model,
+      Message.RuntimeCommandFailed({ message: "activity clear request timed out" }),
     );
 
-    expect(opened.openMenu).toBe("activity");
-    expect(opened.app?.activity).toHaveLength(1);
-    expect(clearing.busy).toBe("clearActivity");
-    expect(commands.map((command) => command.name)).toEqual(["ClearActivity"]);
-    expect(recordedFailure.busy).toBeNull();
-    expect(recordedFailure.error).toBeNull();
-    expect(clientFailure.busy).toBeNull();
-    expect(clientFailure.error).toBe("activity clear request timed out");
+    expect(opened.model.openMenu).toBe("activity");
+    expect(opened.model.app?.activity).toHaveLength(1);
+    expect(clearing.model.busy).toBe("clearActivity");
+    expect((clearing.commands ?? []).map((command) => command.name)).toEqual(["ClearActivity"]);
+    expect(recordedFailure.model.busy).toBeNull();
+    expect(recordedFailure.model.error).toBeNull();
+    expect(clientFailure.model.busy).toBeNull();
+    expect(clientFailure.model.error).toBe("activity clear request timed out");
   });
 
   it("folds facet values independently and keeps stale data on link loss", () => {
-    const [model] = init(testUrl);
+    const init_ = init(testUrl);
     const port = RuntimePortInfo.make({ path: "/dev/tty.test" });
-    const [refreshing] = update(model, RefreshPortsRequested());
-    const [backgroundFailed] = update(
-      refreshing,
-      PortsRescanFailed({ message: "background scan failed" }),
+    const refreshing = update(init_.model, Message.RefreshPortsRequested());
+    const backgroundFailed = update(
+      refreshing.model,
+      Message.PortsRescanFailed({ message: "background scan failed" }),
     );
-    const [withPorts] = update(backgroundFailed, PortsLoaded({ ports: [port] }));
-    const [withStatus] = update(
-      withPorts,
-      DeviceStatusReceived({
+    const withPorts = update(backgroundFailed.model, Message.PortsLoaded({ ports: [port] }));
+    const withStatus = update(
+      withPorts.model,
+      Message.DeviceStatusReceived({
         status: RuntimeControlStatus.make({ state: "running", snapshotValid: false }),
       }),
     );
-    const [offline] = update(withStatus, RuntimeLinkDown());
+    const offline = update(withStatus.model, Message.RuntimeLinkDown());
 
-    expect(withPorts.selectedPort).toBe("");
-    expect(backgroundFailed.busy).toBe("refresh");
-    expect(backgroundFailed.error).toBeNull();
-    expect(withPorts.busy).toBeNull();
-    expect(withStatus.status?.state).toBe("running");
-    expect(withStatus.linkUp).toBe(true);
-    expect(offline.linkUp).toBe(false);
-    expect(offline.status?.state).toBe("running");
-    expect(offline.ports).toEqual([port]);
+    expect(withPorts.model.selectedPort).toBe("");
+    expect(backgroundFailed.model.busy).toBe("refresh");
+    expect(backgroundFailed.model.error).toBeNull();
+    expect(withPorts.model.busy).toBeNull();
+    expect(withStatus.model.status?.state).toBe("running");
+    expect(withStatus.model.linkUp).toBe(true);
+    expect(offline.model.linkUp).toBe(false);
+    expect(offline.model.status?.state).toBe("running");
+    expect(offline.model.ports).toEqual([port]);
   });
 
   it("selects the last successful path and switches a connected device on selection", () => {
-    const [model] = init(testUrl);
+    const init_ = init(testUrl);
     const remembered = RuntimeAppDto.make({
       bootedAt: "2026-07-12T00:00:00.000Z",
       updatedAt: "2026-07-12T00:00:00.000Z",
@@ -188,50 +148,59 @@ describe("@vscope/ui model", () => {
       activity: [],
       logs: [],
     });
-    const [withRemembered] = update(model, AppChanged({ app: remembered }));
-    const [connecting, connectCommands] = update(withRemembered, ConnectRequested());
-    const [connected] = update(connecting, ActiveDeviceChanged({ device: activeDevice(true) }));
-    const [switching, switchCommands] = update(
-      connected,
-      SelectedPortChanged({ path: "/dev/tty.second" }),
+    const withRemembered = update(init_.model, Message.AppChanged({ app: remembered }));
+    const connecting = update(withRemembered.model, Message.ConnectRequested());
+    const connected = update(
+      connecting.model,
+      Message.ActiveDeviceChanged({ device: activeDevice(true) }),
+    );
+    const switching = update(
+      connected.model,
+      Message.SelectedPortChanged({ path: "/dev/tty.second" }),
     );
 
-    expect(withRemembered.selectedPort).toBe("/dev/tty.remembered");
-    expect(connectCommands.map((command) => command.name)).toEqual(["ConnectDevice"]);
-    expect(switching.selectedPort).toBe("/dev/tty.second");
-    expect(switching.busy).toBe("connect");
-    expect(switchCommands.map((command) => command.name)).toEqual(["ConnectDevice"]);
+    expect(withRemembered.model.selectedPort).toBe("/dev/tty.remembered");
+    expect((connecting.commands ?? []).map((command) => command.name)).toEqual(["ConnectDevice"]);
+    expect(switching.model.selectedPort).toBe("/dev/tty.second");
+    expect(switching.model.busy).toBe("connect");
+    expect((switching.commands ?? []).map((command) => command.name)).toEqual(["ConnectDevice"]);
   });
 
   it("rescans ports and clears status when a connected device disappears", () => {
-    const [model] = init(testUrl);
-    const [connected] = update(model, ActiveDeviceChanged({ device: activeDevice(true) }));
-    const [running] = update(
-      connected,
-      DeviceStatusReceived({
+    const init_ = init(testUrl);
+    const connected = update(
+      init_.model,
+      Message.ActiveDeviceChanged({ device: activeDevice(true) }),
+    );
+    const running = update(
+      connected.model,
+      Message.DeviceStatusReceived({
         status: RuntimeControlStatus.make({ state: "running", snapshotValid: false }),
       }),
     );
-    const [named] = update(running, SnapshotLabelChanged({ value: "capture" }));
-    const [capturing] = update(named, SaveSnapshotRequested());
-    const [disconnected, commands] = update(
-      capturing,
-      ActiveDeviceChanged({ device: activeDevice(false) }),
+    const named = update(running.model, Message.SnapshotLabelChanged({ value: "capture" }));
+    const capturing = update(named.model, Message.SaveSnapshotRequested());
+    const disconnected = update(
+      capturing.model,
+      Message.ActiveDeviceChanged({ device: activeDevice(false) }),
     );
-    const [rescanned] = update(disconnected, PortsRescanned({ ports: [] }));
-    const [failedRescan] = update(disconnected, PortsRescanFailed({ message: "port scan failed" }));
+    const rescanned = update(disconnected.model, Message.PortsRescanned({ ports: [] }));
+    const failedRescan = update(
+      disconnected.model,
+      Message.PortsRescanFailed({ message: "port scan failed" }),
+    );
 
-    expect(disconnected.activeDevice?.connected).toBe(false);
-    expect(disconnected.status).toBeNull();
-    expect(commands.map((command) => command.name)).toEqual(["RefreshPorts"]);
-    expect(rescanned.busy).toBe("saveSnapshot");
-    expect(failedRescan.busy).toBe("saveSnapshot");
-    expect(failedRescan.error).toBeNull();
+    expect(disconnected.model.activeDevice?.connected).toBe(false);
+    expect(disconnected.model.status).toBeNull();
+    expect((disconnected.commands ?? []).map((command) => command.name)).toEqual(["RefreshPorts"]);
+    expect(rescanned.model.busy).toBe("saveSnapshot");
+    expect(failedRescan.model.busy).toBe("saveSnapshot");
+    expect(failedRescan.model.error).toBeNull();
   });
 
   it("reseeds drafts only when the device config facet changes", () => {
-    const [model] = init(testUrl);
-    const [editing] = update(model, TimingTotalChanged({ value: "edited" }));
+    const init_ = init(testUrl);
+    const editing = update(init_.model, Message.TimingTotalChanged({ value: "edited" }));
     const config = RuntimeDeviceConfigPayload.make({
       timing: RuntimeSetTimingRequest.make({
         totalDurationSeconds: 2.5,
@@ -248,20 +217,23 @@ describe("@vscope/ui model", () => {
         [1, 2],
       ],
     });
-    const [configured] = update(editing, DeviceConfigChanged({ config }));
+    const configured = update(editing.model, Message.DeviceConfigChanged({ config }));
 
-    expect(configured.timingTotalSecondsDraft).toBe("2.5");
-    expect(configured.timingPreTriggerSecondsDraft).toBe("0.5");
-    expect(configured.triggerChannelDraft).toBe("3");
-    expect(configured.triggerThresholdDraft).toBe("1.25");
-    expect(configured.triggerModeDraft).toBe("rising");
-    expect(configured.channelMapDraft).toEqual(["0", "2"]);
-    expect(configured.rtValueDrafts).toEqual(["1", "2"]);
+    expect(configured.model.timingTotalSecondsDraft).toBe("2.5");
+    expect(configured.model.timingPreTriggerSecondsDraft).toBe("0.5");
+    expect(configured.model.triggerChannelDraft).toBe("3");
+    expect(configured.model.triggerThresholdDraft).toBe("1.25");
+    expect(configured.model.triggerModeDraft).toBe("rising");
+    expect(configured.model.channelMapDraft).toEqual(["0", "2"]);
+    expect(configured.model.rtValueDrafts).toEqual(["1", "2"]);
   });
 
   it("creates batched commands for changed channel mappings", () => {
-    const [model] = init(testUrl);
-    const [connected] = update(model, ActiveDeviceChanged({ device: activeDevice(true) }));
+    const init_ = init(testUrl);
+    const connected = update(
+      init_.model,
+      Message.ActiveDeviceChanged({ device: activeDevice(true) }),
+    );
     const config = RuntimeDeviceConfigPayload.make({
       timing: null,
       trigger: null,
@@ -271,17 +243,23 @@ describe("@vscope/ui model", () => {
         [1, 2],
       ],
     });
-    const [configured] = update(connected, DeviceConfigChanged({ config }));
-    const [mapEdited] = update(configured, ChannelMapChanged({ channel: 1, value: "2" }));
-    const [mapSaving, mapCommands] = update(mapEdited, SetChannelMapRequested());
+    const configured = update(connected.model, Message.DeviceConfigChanged({ config }));
+    const mapEdited = update(
+      configured.model,
+      Message.ChannelMapChanged({ channel: 1, value: "2" }),
+    );
+    const mapSaving = update(mapEdited.model, Message.SetChannelMapRequested());
 
-    expect(mapSaving.busy).toBe("setChannelMap");
-    expect(mapCommands.map((command) => command.name)).toEqual(["SetChannelMap"]);
+    expect(mapSaving.model.busy).toBe("setChannelMap");
+    expect((mapSaving.commands ?? []).map((command) => command.name)).toEqual(["SetChannelMap"]);
   });
 
   it("writes RT values individually on commit, skipping unchanged and blank fields", () => {
-    const [model] = init(testUrl);
-    const [connected] = update(model, ActiveDeviceChanged({ device: activeDevice(true) }));
+    const init_ = init(testUrl);
+    const connected = update(
+      init_.model,
+      Message.ActiveDeviceChanged({ device: activeDevice(true) }),
+    );
     const config = RuntimeDeviceConfigPayload.make({
       timing: null,
       trigger: null,
@@ -291,36 +269,30 @@ describe("@vscope/ui model", () => {
         [1, 2],
       ],
     });
-    const [configured] = update(connected, DeviceConfigChanged({ config }));
-    const [edited] = update(configured, RtValueChanged({ index: 1, value: "2.50" }));
-    const [committed, writeCommands] = update(
-      edited,
-      RtValueCommitted({ index: 1, value: "2.50" }),
-    );
-    const [unchanged, unchangedCommands] = update(
-      configured,
-      RtValueCommitted({ index: 0, value: "1" }),
-    );
-    const [blank, blankCommands] = update(configured, RtValueCommitted({ index: 0, value: "  " }));
-    const [invalid, invalidCommands] = update(
-      configured,
-      RtValueCommitted({ index: 0, value: "abc" }),
-    );
+    const configured = update(connected.model, Message.DeviceConfigChanged({ config }));
+    const edited = update(configured.model, Message.RtValueChanged({ index: 1, value: "2.50" }));
+    const committed = update(edited.model, Message.RtValueCommitted({ index: 1, value: "2.50" }));
+    const unchanged = update(configured.model, Message.RtValueCommitted({ index: 0, value: "1" }));
+    const blank = update(configured.model, Message.RtValueCommitted({ index: 0, value: "  " }));
+    const invalid = update(configured.model, Message.RtValueCommitted({ index: 0, value: "abc" }));
 
-    expect(committed.busy).toBeNull();
-    expect(committed.rtValueDrafts).toEqual(["1", "2.5"]);
-    expect(writeCommands.map((command) => command.name)).toEqual(["WriteRtValue"]);
-    expect(unchanged.rtValueDrafts).toEqual(["1", "2"]);
-    expect(unchangedCommands).toHaveLength(0);
-    expect(blank.rtValueDrafts).toEqual(["1", "2"]);
-    expect(blankCommands).toHaveLength(0);
-    expect(invalid.error).toBe("RT 1 must be a number.");
-    expect(invalidCommands).toHaveLength(0);
+    expect(committed.model.busy).toBeNull();
+    expect(committed.model.rtValueDrafts).toEqual(["1", "2.5"]);
+    expect((committed.commands ?? []).map((command) => command.name)).toEqual(["WriteRtValue"]);
+    expect(unchanged.model.rtValueDrafts).toEqual(["1", "2"]);
+    expect(unchanged.commands ?? []).toHaveLength(0);
+    expect(blank.model.rtValueDrafts).toEqual(["1", "2"]);
+    expect(blank.commands ?? []).toHaveLength(0);
+    expect(invalid.model.error).toBe("RT 1 must be a number.");
+    expect(invalid.commands ?? []).toHaveLength(0);
   });
 
   it("keeps dirty RT drafts when a config emission reseeds the rest", () => {
-    const [model] = init(testUrl);
-    const [connected] = update(model, ActiveDeviceChanged({ device: activeDevice(true) }));
+    const init_ = init(testUrl);
+    const connected = update(
+      init_.model,
+      Message.ActiveDeviceChanged({ device: activeDevice(true) }),
+    );
     const config = RuntimeDeviceConfigPayload.make({
       timing: null,
       trigger: null,
@@ -330,8 +302,8 @@ describe("@vscope/ui model", () => {
         [1, 2],
       ],
     });
-    const [configured] = update(connected, DeviceConfigChanged({ config }));
-    const [editing] = update(configured, RtValueChanged({ index: 1, value: "9" }));
+    const configured = update(connected.model, Message.DeviceConfigChanged({ config }));
+    const editing = update(configured.model, Message.RtValueChanged({ index: 1, value: "9" }));
     const echo = RuntimeDeviceConfigPayload.make({
       timing: null,
       trigger: null,
@@ -341,36 +313,39 @@ describe("@vscope/ui model", () => {
         [1, 2],
       ],
     });
-    const [reseeded] = update(editing, DeviceConfigChanged({ config: echo }));
+    const reseeded = update(editing.model, Message.DeviceConfigChanged({ config: echo }));
 
-    expect(reseeded.rtValueDrafts).toEqual(["5", "9"]);
+    expect(reseeded.model.rtValueDrafts).toEqual(["5", "9"]);
   });
 
   it("retains the latest throttled live frame for channel readouts", () => {
-    const [model] = init(testUrl);
+    const init_ = init(testUrl);
     const frame = RuntimeFramePayload.make({ values: [1.25, -0.5] });
-    const [withFrame, commands] = update(model, FrameReceived({ frame }));
+    const withFrame = update(init_.model, Message.FrameReceived({ frame }));
 
-    expect(withFrame.frame).toEqual(frame);
-    expect(withFrame.linkUp).toBe(false);
-    expect(commands).toHaveLength(0);
+    expect(withFrame.model.frame).toEqual(frame);
+    expect(withFrame.model.linkUp).toBe(false);
+    expect(withFrame.commands ?? []).toHaveLength(0);
   });
 
   it("rejects blank numeric drafts before creating runtime commands", () => {
-    const [model] = init(testUrl);
-    const [invalidTiming, timingCommands] = update(model, SetTimingRequested());
-    const [withChannel] = update(model, TriggerChannelChanged({ value: "0" }));
-    const [thresholdCleared] = update(withChannel, TriggerThresholdChanged({ value: "   " }));
-    const [invalidTrigger, triggerCommands] = update(thresholdCleared, SetTriggerRequested());
+    const init_ = init(testUrl);
+    const invalidTiming = update(init_.model, Message.SetTimingRequested());
+    const withChannel = update(init_.model, Message.TriggerChannelChanged({ value: "0" }));
+    const thresholdCleared = update(
+      withChannel.model,
+      Message.TriggerThresholdChanged({ value: "   " }),
+    );
+    const invalidTrigger = update(thresholdCleared.model, Message.SetTriggerRequested());
 
-    expect(invalidTiming.error).toBe("Total duration must be a positive number.");
-    expect(timingCommands).toHaveLength(0);
-    expect(invalidTrigger.error).toBe("Trigger threshold must be a number.");
-    expect(triggerCommands).toHaveLength(0);
+    expect(invalidTiming.model.error).toBe("Total duration must be a positive number.");
+    expect(invalidTiming.commands ?? []).toHaveLength(0);
+    expect(invalidTrigger.model.error).toBe("Trigger threshold must be a number.");
+    expect(invalidTrigger.commands ?? []).toHaveLength(0);
   });
 
   it("validates and applies the complete settings draft through one RPC command", () => {
-    const [model] = init(testUrl);
+    const init_ = init(testUrl);
     const app = RuntimeAppDto.make({
       bootedAt: "2026-07-12T00:00:00.000Z",
       updatedAt: "2026-07-12T00:00:00.000Z",
@@ -380,28 +355,31 @@ describe("@vscope/ui model", () => {
       activity: [],
       logs: [],
     });
-    const [withApp] = update(model, AppChanged({ app }));
-    const [opened] = update(withApp, MenuToggled({ menu: "settings" }));
-    const [dark] = update(opened, SettingsThemeChanged({ theme: "dark" }));
-    const [invalidDraft] = update(dark, SettingsTextChanged({ field: "port", value: "70000" }));
-    const [invalid, invalidCommands] = update(invalidDraft, SettingsApplyRequested());
-    const [validDraft] = update(
-      invalidDraft,
-      SettingsTextChanged({ field: "port", value: "6000" }),
+    const withApp = update(init_.model, Message.AppChanged({ app }));
+    const opened = update(withApp.model, Message.MenuToggled({ menu: "settings" }));
+    const dark = update(opened.model, Message.SettingsThemeChanged({ theme: "dark" }));
+    const invalidDraft = update(
+      dark.model,
+      Message.SettingsTextChanged({ field: "port", value: "70000" }),
     );
-    const [saving, commands] = update(validDraft, SettingsApplyRequested());
+    const invalid = update(invalidDraft.model, Message.SettingsApplyRequested());
+    const validDraft = update(
+      invalidDraft.model,
+      Message.SettingsTextChanged({ field: "port", value: "6000" }),
+    );
+    const saving = update(validDraft.model, Message.SettingsApplyRequested());
 
-    expect(opened.settingsDraft.port).toBe("5174");
-    expect(invalid.error).toBe("Network port must be between 1 and 65535.");
-    expect(invalidCommands).toHaveLength(0);
-    expect(saving.busy).toBe("saveSettings");
-    expect(saving.openMenu).toBeNull();
-    expect(commands.map((command) => command.name)).toEqual(["PatchSettings"]);
+    expect(opened.model.settingsDraft.port).toBe("5174");
+    expect(invalid.model.error).toBe("Network port must be between 1 and 65535.");
+    expect(invalid.commands ?? []).toHaveLength(0);
+    expect(saving.model.busy).toBe("saveSettings");
+    expect(saving.model.openMenu).toBeNull();
+    expect((saving.commands ?? []).map((command) => command.name)).toEqual(["PatchSettings"]);
   });
 
   it("resolves system theme changes while explicit preferences stay fixed", () => {
-    const [model] = init(testUrl);
-    const [systemDark] = update(model, SystemThemeChanged({ dark: true }));
+    const init_ = init(testUrl);
+    const systemDark = update(init_.model, Message.SystemThemeChanged({ dark: true }));
     const app = RuntimeAppDto.make({
       bootedAt: "2026-07-12T00:00:00.000Z",
       updatedAt: "2026-07-12T00:00:00.000Z",
@@ -411,19 +389,19 @@ describe("@vscope/ui model", () => {
       activity: [],
       logs: [],
     });
-    const [explicitLight] = update(systemDark, AppChanged({ app }));
+    const explicitLight = update(systemDark.model, Message.AppChanged({ app }));
 
-    expect(resolvedTheme(model)).toBe("light");
-    expect(resolvedTheme(systemDark)).toBe("dark");
-    expect(resolvedTheme(explicitLight)).toBe("light");
+    expect(resolvedTheme(init_.model)).toBe("light");
+    expect(resolvedTheme(systemDark.model)).toBe("dark");
+    expect(resolvedTheme(explicitLight.model)).toBe("light");
   });
 
   it("starts sample downloads when the viewer route and records are both known", () => {
     const viewerUrl = Option.getOrThrow(
       Url.fromString("http://127.0.0.1:5173/snapshots?ids=snap-1,snap-2"),
     );
-    const [model] = init(viewerUrl);
-    expect(model.route._tag).toBe("SnapshotsRoute");
+    const init_ = init(viewerUrl);
+    expect(init_.model.route._tag).toBe("SnapshotsRoute");
 
     const snapshot = SnapshotRecord.make({
       id: PersistentId.make("snap-1"),
@@ -447,74 +425,84 @@ describe("@vscope/ui model", () => {
       createdAt: Timestamp.make("2026-07-12T00:00:00.000Z"),
       updatedAt: Timestamp.make("2026-07-12T00:00:00.000Z"),
     });
-    const [loading, commands] = update(model, SnapshotsChanged({ snapshots: [snapshot] }));
+    const loading = update(init_.model, Message.SnapshotsChanged({ snapshots: [snapshot] }));
 
-    expect(commands.map((command) => command.name)).toEqual(["LoadSnapshotSamples"]);
-    expect(loading.snapshotLoads["snap-1"]?.status).toBe("loading");
-    expect(loading.snapshotLoads["snap-2"]).toBeUndefined();
+    expect((loading.commands ?? []).map((command) => command.name)).toEqual([
+      "LoadSnapshotSamples",
+    ]);
+    expect(loading.model.snapshotLoads["snap-1"]?.status).toBe("loading");
+    expect(loading.model.snapshotLoads["snap-2"]).toBeUndefined();
 
-    const [loaded] = update(loading, SnapshotSamplesLoaded({ id: "snap-1" }));
-    const [again, repeatCommands] = update(loaded, SnapshotsChanged({ snapshots: [snapshot] }));
-    const [afterDeletion, deletionCommands] = update(loaded, SnapshotsChanged({ snapshots: [] }));
-    expect(loaded.snapshotLoads["snap-1"]?.status).toBe("loaded");
-    expect(repeatCommands).toHaveLength(0);
-    expect(again.snapshotLoads["snap-1"]?.status).toBe("loaded");
-    expect(afterDeletion.snapshots).toEqual([snapshot]);
-    expect(deletionCommands).toHaveLength(0);
+    const loaded = update(loading.model, Message.SnapshotSamplesLoaded({ id: "snap-1" }));
+    const again = update(loaded.model, Message.SnapshotsChanged({ snapshots: [snapshot] }));
+    const afterDeletion = update(loaded.model, Message.SnapshotsChanged({ snapshots: [] }));
+    expect(loaded.model.snapshotLoads["snap-1"]?.status).toBe("loaded");
+    expect(again.commands ?? []).toHaveLength(0);
+    expect(again.model.snapshotLoads["snap-1"]?.status).toBe("loaded");
+    expect(afterDeletion.model.snapshots).toEqual([snapshot]);
+    expect(afterDeletion.commands ?? []).toHaveLength(0);
   });
 
   it("requires a snapshot name before starting a save", () => {
-    const [model] = init(testUrl);
-    const [blank, blankCommands] = update(model, SaveSnapshotRequested());
-    const [named] = update(model, SnapshotLabelChanged({ value: "capture" }));
-    const [saving, saveCommands] = update(named, SaveSnapshotRequested());
+    const init_ = init(testUrl);
+    const blank = update(init_.model, Message.SaveSnapshotRequested());
+    const named = update(init_.model, Message.SnapshotLabelChanged({ value: "capture" }));
+    const saving = update(named.model, Message.SaveSnapshotRequested());
 
-    expect(blank.error).toBe("Enter a snapshot name.");
-    expect(blankCommands).toHaveLength(0);
-    expect(saving.busy).toBe("saveSnapshot");
-    expect(saveCommands.map((command) => command.name)).toEqual(["SaveSnapshot"]);
+    expect(blank.model.error).toBe("Enter a snapshot name.");
+    expect(blank.commands ?? []).toHaveLength(0);
+    expect(saving.model.busy).toBe("saveSnapshot");
+    expect((saving.commands ?? []).map((command) => command.name)).toEqual(["SaveSnapshot"]);
   });
 
   it("allows only snapshots with matching timing and channel labels into a comparison", () => {
-    const [model] = init(testUrl);
+    const init_ = init(testUrl);
     const first = comparisonSnapshot("first");
     const compatible = comparisonSnapshot("compatible");
     const wrongTiming = comparisonSnapshot("wrong-timing", { totalDurationSeconds: 0.2 });
     const wrongChannels = comparisonSnapshot("wrong-channels", {
       variables: ["voltage", "temperature"],
     });
-    const [withSnapshots] = update(
-      model,
-      SnapshotsChanged({ snapshots: [first, compatible, wrongTiming, wrongChannels] }),
+    const withSnapshots = update(
+      init_.model,
+      Message.SnapshotsChanged({ snapshots: [first, compatible, wrongTiming, wrongChannels] }),
     );
-    const [selectedFirst] = update(withSnapshots, SnapshotCompareToggled({ id: first.id }));
-    const [selectedPair] = update(selectedFirst, SnapshotCompareToggled({ id: compatible.id }));
-    const [timingRejected] = update(selectedPair, SnapshotCompareToggled({ id: wrongTiming.id }));
-    const [channelsRejected] = update(
-      selectedPair,
-      SnapshotCompareToggled({ id: wrongChannels.id }),
+    const selectedFirst = update(
+      withSnapshots.model,
+      Message.SnapshotCompareToggled({ id: first.id }),
+    );
+    const selectedPair = update(
+      selectedFirst.model,
+      Message.SnapshotCompareToggled({ id: compatible.id }),
+    );
+    const timingRejected = update(
+      selectedPair.model,
+      Message.SnapshotCompareToggled({ id: wrongTiming.id }),
+    );
+    const channelsRejected = update(
+      selectedPair.model,
+      Message.SnapshotCompareToggled({ id: wrongChannels.id }),
     );
 
-    expect(selectedPair.compareSelection).toEqual([first.id, compatible.id]);
-    expect(timingRejected.compareSelection).toEqual(selectedPair.compareSelection);
-    expect(channelsRejected.compareSelection).toEqual(selectedPair.compareSelection);
+    expect(selectedPair.model.compareSelection).toEqual([first.id, compatible.id]);
+    expect(timingRejected.model.compareSelection).toEqual(selectedPair.model.compareSelection);
+    expect(channelsRejected.model.compareSelection).toEqual(selectedPair.model.compareSelection);
   });
 
   it("confirms deletion and toggles favorites through runtime commands", () => {
-    const [model] = init(testUrl);
+    const init_ = init(testUrl);
     const id = PersistentId.make("snapshot:test");
-    const [confirming] = update(model, SnapshotDeleteToggled({ id }));
-    const [deleting, deleteCommands] = update(confirming, SnapshotDeleteConfirmed({ id }));
-    const [favoriting, favoriteCommands] = update(
-      model,
-      SnapshotFavoriteChanged({ id, favorite: true }),
-    );
+    const confirming = update(init_.model, Message.SnapshotDeleteToggled({ id }));
+    const deleting = update(confirming.model, Message.SnapshotDeleteConfirmed({ id }));
+    const favoriting = update(init_.model, Message.SnapshotFavoriteChanged({ id, favorite: true }));
 
-    expect(confirming.snapshotDeleteCandidate).toBe(id);
-    expect(deleting.snapshotDeleteCandidate).toBeNull();
-    expect(deleting.busy).toBe("deleteSnapshot");
-    expect(deleteCommands.map((command) => command.name)).toEqual(["DeleteSnapshot"]);
-    expect(favoriting.busy).toBe("favoriteSnapshot");
-    expect(favoriteCommands.map((command) => command.name)).toEqual(["SetSnapshotFavorite"]);
+    expect(confirming.model.snapshotDeleteCandidate).toBe(id);
+    expect(deleting.model.snapshotDeleteCandidate).toBeNull();
+    expect(deleting.model.busy).toBe("deleteSnapshot");
+    expect((deleting.commands ?? []).map((command) => command.name)).toEqual(["DeleteSnapshot"]);
+    expect(favoriting.model.busy).toBe("favoriteSnapshot");
+    expect((favoriting.commands ?? []).map((command) => command.name)).toEqual([
+      "SetSnapshotFavorite",
+    ]);
   });
 });

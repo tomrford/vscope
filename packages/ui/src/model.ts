@@ -21,9 +21,10 @@ import {
   TriggerMode,
   errorReason,
 } from "@vscope/shared";
-import { Cause, Effect, Match, Schema } from "effect";
+import { Cause, Effect, Schema } from "effect";
 import * as Command from "foldkit/command";
-import { m } from "foldkit/message";
+import type * as Update from "foldkit/update";
+import { defineMessageUnion } from "foldkit/message";
 import * as Navigation from "foldkit/navigation";
 import { UrlRequest } from "foldkit/navigation";
 import * as UrlModule from "foldkit/url";
@@ -142,206 +143,70 @@ export const resolvedTheme = (model: Model): "light" | "dark" => {
   return preference === "system" ? (model.systemDark ? "dark" : "light") : preference;
 };
 
-export const UrlRequested = m("UrlRequested", {
-  request: UrlRequest,
+export const Message = defineMessageUnion({
+  UrlRequested: { request: UrlRequest },
+  RouteChanged: { url: Url },
+  NavigationDone: {},
+  SnapshotSamplesLoaded: { id: Schema.String },
+  SnapshotSamplesFailed: { id: Schema.String, message: Schema.String },
+  SnapshotCompareToggled: { id: Schema.String },
+  SnapshotDeleteToggled: { id: PersistentId },
+  SnapshotDeleteConfirmed: { id: PersistentId },
+  SnapshotFavoriteChanged: { id: PersistentId, favorite: Schema.Boolean },
+  AppChanged: { app: RuntimeAppDto },
+  PortsLoaded: { ports: Schema.Array(RuntimePortInfo) },
+  PortsRescanned: { ports: Schema.Array(RuntimePortInfo) },
+  ActiveDeviceChanged: { device: Schema.NullOr(RuntimeActiveDevice) },
+  DeviceConfigChanged: { config: Schema.NullOr(RuntimeDeviceConfigPayload) },
+  SnapshotsChanged: { snapshots: Schema.Array(SnapshotRecord) },
+  DeviceStatusReceived: { status: Schema.NullOr(RuntimeControlStatus) },
+  FrameReceived: { frame: Schema.NullOr(RuntimeFramePayload) },
+  LivePlotMounted: {},
+  SnapshotPlotMounted: {},
+  RuntimeLinkDown: {},
+  SystemThemeChanged: { dark: Schema.Boolean },
+  CommandSettled: {},
+  RtWriteSettled: {},
+  RtWriteFailed: { message: Schema.NullOr(Schema.String) },
+  RefreshPortsFailed: { message: Schema.NullOr(Schema.String) },
+  PortsRescanFailed: { message: Schema.NullOr(Schema.String) },
+  RuntimeCommandFailed: { message: Schema.NullOr(Schema.String) },
+  ActivityClearRequested: {},
+  MenuToggled: { menu: MenuId },
+  MenuClosed: {},
+  SelectedPortChanged: { path: Schema.String },
+  TimingTotalChanged: { value: Schema.String },
+  TimingPreTriggerChanged: { value: Schema.String },
+  TriggerChannelChanged: { value: Schema.String },
+  TriggerThresholdChanged: { value: Schema.String },
+  TriggerModeChanged: { mode: TriggerMode },
+  RtValueChanged: { index: Schema.Int, value: Schema.String },
+  RtValueCommitted: { index: Schema.Int, value: Schema.String },
+  ChannelMapChanged: { channel: Schema.Int, value: Schema.String },
+  SnapshotLabelChanged: { value: Schema.String },
+  SettingsTextChanged: { field: SettingsTextField, value: Schema.String },
+  SettingsThemeChanged: { theme: Theme },
+  SettingsDataBitsChanged: { dataBits: Schema.Literals([5, 6, 7, 8]) },
+  SettingsStopBitsChanged: { stopBits: Schema.Literals([1, 1.5, 2]) },
+  SettingsParityChanged: { parity: SerialParity },
+  SettingsDtrToggled: {},
+  SettingsRtsToggled: {},
+  SettingsApplyRequested: {},
+  RefreshPortsRequested: {},
+  ConnectRequested: {},
+  DisconnectRequested: {},
+  RunRequested: {},
+  StopRequested: {},
+  TriggerRequested: {},
+  SaveSnapshotRequested: {},
+  SetTimingRequested: {},
+  SetTriggerRequested: {},
+  SetChannelMapRequested: {},
 });
-export const RouteChanged = m("RouteChanged", {
-  url: Url,
-});
-export const NavigationDone = m("NavigationDone");
-export const SnapshotSamplesLoaded = m("SnapshotSamplesLoaded", {
-  id: Schema.String,
-});
-export const SnapshotSamplesFailed = m("SnapshotSamplesFailed", {
-  id: Schema.String,
-  message: Schema.String,
-});
-export const SnapshotCompareToggled = m("SnapshotCompareToggled", {
-  id: Schema.String,
-});
-export const SnapshotDeleteToggled = m("SnapshotDeleteToggled", {
-  id: PersistentId,
-});
-export const SnapshotDeleteConfirmed = m("SnapshotDeleteConfirmed", {
-  id: PersistentId,
-});
-export const SnapshotFavoriteChanged = m("SnapshotFavoriteChanged", {
-  id: PersistentId,
-  favorite: Schema.Boolean,
-});
-export const AppChanged = m("AppChanged", {
-  app: RuntimeAppDto,
-});
-export const PortsLoaded = m("PortsLoaded", {
-  ports: Schema.Array(RuntimePortInfo),
-});
-export const PortsRescanned = m("PortsRescanned", {
-  ports: Schema.Array(RuntimePortInfo),
-});
-export const ActiveDeviceChanged = m("ActiveDeviceChanged", {
-  device: Schema.NullOr(RuntimeActiveDevice),
-});
-export const DeviceConfigChanged = m("DeviceConfigChanged", {
-  config: Schema.NullOr(RuntimeDeviceConfigPayload),
-});
-export const SnapshotsChanged = m("SnapshotsChanged", {
-  snapshots: Schema.Array(SnapshotRecord),
-});
-export const DeviceStatusReceived = m("DeviceStatusReceived", {
-  status: Schema.NullOr(RuntimeControlStatus),
-});
-export const FrameReceived = m("FrameReceived", {
-  frame: Schema.NullOr(RuntimeFramePayload),
-});
-export const LivePlotMounted = m("LivePlotMounted");
-export const SnapshotPlotMounted = m("SnapshotPlotMounted");
-export const RuntimeLinkDown = m("RuntimeLinkDown");
-export const SystemThemeChanged = m("SystemThemeChanged", {
-  dark: Schema.Boolean,
-});
-export const CommandSettled = m("CommandSettled");
-export const RtWriteSettled = m("RtWriteSettled");
-export const RtWriteFailed = m("RtWriteFailed", {
-  message: Schema.NullOr(Schema.String),
-});
-export const RefreshPortsFailed = m("RefreshPortsFailed", {
-  message: Schema.NullOr(Schema.String),
-});
-export const PortsRescanFailed = m("PortsRescanFailed", {
-  message: Schema.NullOr(Schema.String),
-});
-export const RuntimeCommandFailed = m("RuntimeCommandFailed", {
-  message: Schema.NullOr(Schema.String),
-});
-export const ActivityClearRequested = m("ActivityClearRequested");
-export const MenuToggled = m("MenuToggled", {
-  menu: MenuId,
-});
-export const MenuClosed = m("MenuClosed");
-export const SelectedPortChanged = m("SelectedPortChanged", {
-  path: Schema.String,
-});
-export const TimingTotalChanged = m("TimingTotalChanged", {
-  value: Schema.String,
-});
-export const TimingPreTriggerChanged = m("TimingPreTriggerChanged", {
-  value: Schema.String,
-});
-export const TriggerChannelChanged = m("TriggerChannelChanged", {
-  value: Schema.String,
-});
-export const TriggerThresholdChanged = m("TriggerThresholdChanged", {
-  value: Schema.String,
-});
-export const TriggerModeChanged = m("TriggerModeChanged", {
-  mode: TriggerMode,
-});
-export const RtValueChanged = m("RtValueChanged", {
-  index: Schema.Int,
-  value: Schema.String,
-});
-export const RtValueCommitted = m("RtValueCommitted", {
-  index: Schema.Int,
-  value: Schema.String,
-});
-export const ChannelMapChanged = m("ChannelMapChanged", {
-  channel: Schema.Int,
-  value: Schema.String,
-});
-export const SnapshotLabelChanged = m("SnapshotLabelChanged", {
-  value: Schema.String,
-});
-export const SettingsTextChanged = m("SettingsTextChanged", {
-  field: SettingsTextField,
-  value: Schema.String,
-});
-export const SettingsThemeChanged = m("SettingsThemeChanged", { theme: Theme });
-export const SettingsDataBitsChanged = m("SettingsDataBitsChanged", {
-  dataBits: Schema.Literals([5, 6, 7, 8]),
-});
-export const SettingsStopBitsChanged = m("SettingsStopBitsChanged", {
-  stopBits: Schema.Literals([1, 1.5, 2]),
-});
-export const SettingsParityChanged = m("SettingsParityChanged", { parity: SerialParity });
-export const SettingsDtrToggled = m("SettingsDtrToggled");
-export const SettingsRtsToggled = m("SettingsRtsToggled");
-export const SettingsApplyRequested = m("SettingsApplyRequested");
-export const RefreshPortsRequested = m("RefreshPortsRequested");
-export const ConnectRequested = m("ConnectRequested");
-export const DisconnectRequested = m("DisconnectRequested");
-export const RunRequested = m("RunRequested");
-export const StopRequested = m("StopRequested");
-export const TriggerRequested = m("TriggerRequested");
-export const SaveSnapshotRequested = m("SaveSnapshotRequested");
-export const SetTimingRequested = m("SetTimingRequested");
-export const SetTriggerRequested = m("SetTriggerRequested");
-export const SetChannelMapRequested = m("SetChannelMapRequested");
-
-export const Message = Schema.Union([
-  UrlRequested,
-  RouteChanged,
-  NavigationDone,
-  SnapshotSamplesLoaded,
-  SnapshotSamplesFailed,
-  SnapshotCompareToggled,
-  SnapshotDeleteToggled,
-  SnapshotDeleteConfirmed,
-  SnapshotFavoriteChanged,
-  AppChanged,
-  PortsLoaded,
-  PortsRescanned,
-  ActiveDeviceChanged,
-  DeviceConfigChanged,
-  SnapshotsChanged,
-  DeviceStatusReceived,
-  FrameReceived,
-  LivePlotMounted,
-  SnapshotPlotMounted,
-  RuntimeLinkDown,
-  SystemThemeChanged,
-  CommandSettled,
-  RtWriteSettled,
-  RtWriteFailed,
-  RefreshPortsFailed,
-  PortsRescanFailed,
-  RuntimeCommandFailed,
-  ActivityClearRequested,
-  MenuToggled,
-  MenuClosed,
-  SelectedPortChanged,
-  TimingTotalChanged,
-  TimingPreTriggerChanged,
-  TriggerChannelChanged,
-  TriggerThresholdChanged,
-  TriggerModeChanged,
-  RtValueChanged,
-  RtValueCommitted,
-  ChannelMapChanged,
-  SnapshotLabelChanged,
-  SettingsTextChanged,
-  SettingsThemeChanged,
-  SettingsDataBitsChanged,
-  SettingsStopBitsChanged,
-  SettingsParityChanged,
-  SettingsDtrToggled,
-  SettingsRtsToggled,
-  SettingsApplyRequested,
-  RefreshPortsRequested,
-  ConnectRequested,
-  DisconnectRequested,
-  RunRequested,
-  StopRequested,
-  TriggerRequested,
-  SaveSnapshotRequested,
-  SetTimingRequested,
-  SetTriggerRequested,
-  SetChannelMapRequested,
-]);
-export type Message = Schema.Schema.Type<typeof Message>;
+export type Message = typeof Message.Type;
 
 type RuntimeOperation<A> = (rpc: RuntimeRpc) => Effect.Effect<A, unknown, never>;
-type UiCommand = Command.Command<Message, never, RuntimeClient>;
-type UpdateResult = readonly [Model, ReadonlyArray<UiCommand>];
+type UpdateResult = Update.Return<Model, Message, RuntimeClient>;
 
 const runtimeCommand: <A>(
   run: RuntimeOperation<A>,
@@ -368,165 +233,166 @@ const runtimeCommand: <A>(
 const settledCommand = (run: RuntimeOperation<unknown>) =>
   runtimeCommand(
     run,
-    () => CommandSettled(),
-    (message) => RuntimeCommandFailed({ message }),
+    () => Message.CommandSettled(),
+    (message) => Message.RuntimeCommandFailed({ message }),
   );
 
-const PushUrl = Command.define(
-  "PushUrl",
-  { url: Schema.String },
-  Message,
-)(({ url }) => Navigation.pushUrl(url).pipe(Effect.as(NavigationDone())));
+const PushUrl = Command.define("PushUrl", {
+  args: { url: Schema.String },
+  messages: [Message],
+  execute: ({ url }) => Navigation.pushUrl(url).pipe(Effect.as(Message.NavigationDone())),
+});
 
-const LoadPage = Command.define(
-  "LoadPage",
-  { href: Schema.String },
-  Message,
-)(({ href }) => Navigation.load(href).pipe(Effect.as(NavigationDone())));
+const LoadPage = Command.define("LoadPage", {
+  args: { href: Schema.String },
+  messages: [Message],
+  execute: ({ href }) => Navigation.load(href).pipe(Effect.as(Message.NavigationDone())),
+});
 
-const LoadSnapshotSamples = Command.define(
-  "LoadSnapshotSamples",
-  {
+const LoadSnapshotSamples = Command.define("LoadSnapshotSamples", {
+  args: {
     id: Schema.String,
     durationSeconds: Schema.Finite,
     sampleRateHz: Schema.NullOr(Schema.Finite),
   },
-  Message,
-)((payload) =>
-  loadSnapshotSamples(payload).pipe(
-    Effect.timeout("30 seconds"),
-    Effect.matchCause({
-      onFailure: (cause) =>
-        SnapshotSamplesFailed({ id: payload.id, message: errorReason(Cause.squash(cause)) }),
-      onSuccess: () => SnapshotSamplesLoaded({ id: payload.id }),
+  messages: [Message],
+  execute: (payload) =>
+    loadSnapshotSamples(payload).pipe(
+      Effect.timeout("30 seconds"),
+      Effect.matchCause({
+        onFailure: (cause) =>
+          Message.SnapshotSamplesFailed({
+            id: payload.id,
+            message: errorReason(Cause.squash(cause)),
+          }),
+        onSuccess: () => Message.SnapshotSamplesLoaded({ id: payload.id }),
+      }),
+    ),
+});
+
+const RefreshPorts = Command.define("RefreshPorts", {
+  args: { foreground: Schema.Boolean },
+  messages: [Message],
+  execute: ({ foreground }) =>
+    runtimeCommand(
+      (rpc) => rpc["ports.list"](),
+      (ports) => (foreground ? Message.PortsLoaded({ ports }) : Message.PortsRescanned({ ports })),
+      (message) =>
+        foreground
+          ? Message.RefreshPortsFailed({ message })
+          : Message.PortsRescanFailed({ message }),
+    ),
+});
+
+const ConnectDevice = Command.define("ConnectDevice", {
+  args: { path: Schema.String },
+  messages: [Message],
+  execute: ({ path }) => settledCommand((rpc) => rpc["device.connect"]({ path })),
+});
+
+const DisconnectDevice = Command.define("DisconnectDevice", {
+  messages: [Message],
+  execute: settledCommand((rpc) => rpc["device.disconnect"]()),
+});
+
+const RunDevice = Command.define("RunDevice", {
+  messages: [Message],
+  execute: settledCommand((rpc) => rpc["device.run"]()),
+});
+
+const StopDevice = Command.define("StopDevice", {
+  messages: [Message],
+  execute: settledCommand((rpc) => rpc["device.stop"]()),
+});
+
+const TriggerDevice = Command.define("TriggerDevice", {
+  messages: [Message],
+  execute: settledCommand((rpc) => rpc["device.trigger"]()),
+});
+
+const SaveSnapshot = Command.define("SaveSnapshot", {
+  args: { label: Schema.String },
+  messages: [Message],
+  execute: ({ label }) =>
+    settledCommand((rpc) => {
+      const snapshotLabel = label.trim();
+      return rpc["snapshots.capture"](snapshotLabel ? { label: snapshotLabel } : {});
     }),
-  ),
-);
+});
 
-const RefreshPorts = Command.define(
-  "RefreshPorts",
-  { foreground: Schema.Boolean },
-  Message,
-)(({ foreground }) =>
-  runtimeCommand(
-    (rpc) => rpc["ports.list"](),
-    (ports) => (foreground ? PortsLoaded({ ports }) : PortsRescanned({ ports })),
-    (message) => (foreground ? RefreshPortsFailed({ message }) : PortsRescanFailed({ message })),
-  ),
-);
+const DeleteSnapshot = Command.define("DeleteSnapshot", {
+  args: { id: PersistentId },
+  messages: [Message],
+  execute: ({ id }) => settledCommand((rpc) => rpc["snapshots.delete"]({ id })),
+});
 
-const ConnectDevice = Command.define(
-  "ConnectDevice",
-  { path: Schema.String },
-  Message,
-)(({ path }) => settledCommand((rpc) => rpc["device.connect"]({ path })));
+const SetSnapshotFavorite = Command.define("SetSnapshotFavorite", {
+  args: { id: PersistentId, favorite: Schema.Boolean },
+  messages: [Message],
+  execute: (payload) => settledCommand((rpc) => rpc["snapshots.favorite"](payload)),
+});
 
-const DisconnectDevice = Command.define(
-  "DisconnectDevice",
-  Message,
-)(settledCommand((rpc) => rpc["device.disconnect"]()));
-
-const RunDevice = Command.define(
-  "RunDevice",
-  Message,
-)(settledCommand((rpc) => rpc["device.run"]()));
-
-const StopDevice = Command.define(
-  "StopDevice",
-  Message,
-)(settledCommand((rpc) => rpc["device.stop"]()));
-
-const TriggerDevice = Command.define(
-  "TriggerDevice",
-  Message,
-)(settledCommand((rpc) => rpc["device.trigger"]()));
-
-const SaveSnapshot = Command.define(
-  "SaveSnapshot",
-  { label: Schema.String },
-  Message,
-)(({ label }) =>
-  settledCommand((rpc) => {
-    const snapshotLabel = label.trim();
-    return rpc["snapshots.capture"](snapshotLabel ? { label: snapshotLabel } : {});
-  }),
-);
-
-const DeleteSnapshot = Command.define(
-  "DeleteSnapshot",
-  { id: PersistentId },
-  Message,
-)(({ id }) => settledCommand((rpc) => rpc["snapshots.delete"]({ id })));
-
-const SetSnapshotFavorite = Command.define(
-  "SetSnapshotFavorite",
-  { id: PersistentId, favorite: Schema.Boolean },
-  Message,
-)((payload) => settledCommand((rpc) => rpc["snapshots.favorite"](payload)));
-
-const SetTiming = Command.define(
-  "SetTiming",
-  {
+const SetTiming = Command.define("SetTiming", {
+  args: {
     totalDurationSeconds: Schema.Finite,
     preTriggerSeconds: Schema.Finite,
   },
-  Message,
-)((timing) => settledCommand((rpc) => rpc["device.setTiming"](timing)));
+  messages: [Message],
+  execute: (timing) => settledCommand((rpc) => rpc["device.setTiming"](timing)),
+});
 
-const SetTrigger = Command.define(
-  "SetTrigger",
-  {
+const SetTrigger = Command.define("SetTrigger", {
+  args: {
     channel: Schema.Int,
     threshold: Schema.Finite,
     mode: TriggerMode,
   },
-  Message,
-)((trigger) => settledCommand((rpc) => rpc["device.setTrigger"](trigger)));
+  messages: [Message],
+  execute: (trigger) => settledCommand((rpc) => rpc["device.setTrigger"](trigger)),
+});
 
 // RT writes run without occupying the busy state so the dialog stays live
 // while a write is in flight; they settle through their own messages so they
 // never clear a concurrent command's busy marker.
-const WriteRtValue = Command.define(
-  "WriteRtValue",
-  { index: Schema.Int, value: Schema.Finite },
-  Message,
-)(({ index, value }) =>
-  runtimeCommand(
-    (rpc) => rpc["device.setRtValue"]({ index, value }),
-    () => RtWriteSettled(),
-    (message) => RtWriteFailed({ message }),
-  ),
-);
+const WriteRtValue = Command.define("WriteRtValue", {
+  args: { index: Schema.Int, value: Schema.Finite },
+  messages: [Message],
+  execute: ({ index, value }) =>
+    runtimeCommand(
+      (rpc) => rpc["device.setRtValue"]({ index, value }),
+      () => Message.RtWriteSettled(),
+      (message) => Message.RtWriteFailed({ message }),
+    ),
+});
 
 const ChannelMapWrite = Schema.Struct({
   channel: Schema.Int,
   variable: Schema.Int,
 });
 
-const SetChannelMap = Command.define(
-  "SetChannelMap",
-  { writes: Schema.Array(ChannelMapWrite) },
-  Message,
-)(({ writes }) =>
-  settledCommand((rpc) =>
-    Effect.forEach(
-      writes,
-      ({ channel, variable }) => rpc["device.setChannelMap"]({ channel, variable }),
-      { discard: true },
+const SetChannelMap = Command.define("SetChannelMap", {
+  args: { writes: Schema.Array(ChannelMapWrite) },
+  messages: [Message],
+  execute: ({ writes }) =>
+    settledCommand((rpc) =>
+      Effect.forEach(
+        writes,
+        ({ channel, variable }) => rpc["device.setChannelMap"]({ channel, variable }),
+        { discard: true },
+      ),
     ),
-  ),
-);
+});
 
-const PatchSettings = Command.define(
-  "PatchSettings",
-  { patch: RuntimeSettingsPatchRequest },
-  Message,
-)(({ patch }) => settledCommand((rpc) => rpc["settings.patch"](patch)));
+const PatchSettings = Command.define("PatchSettings", {
+  args: { patch: RuntimeSettingsPatchRequest },
+  messages: [Message],
+  execute: ({ patch }) => settledCommand((rpc) => rpc["settings.patch"](patch)),
+});
 
-const ClearActivity = Command.define(
-  "ClearActivity",
-  Message,
-)(settledCommand((rpc) => rpc["activity.clear"]()));
+const ClearActivity = Command.define("ClearActivity", {
+  messages: [Message],
+  execute: settledCommand((rpc) => rpc["activity.clear"]()),
+});
 
 const settingsDraftFrom = (settings: Settings): SettingsDraft => ({
   theme: settings.theme,
@@ -545,8 +411,8 @@ const settingsDraftFrom = (settings: Settings): SettingsDraft => ({
   port: String(settings.network.port),
 });
 
-export const init = (url: Url): UpdateResult => [
-  {
+export const init = (url: Url): UpdateResult => ({
+  model: {
     route: parseRoute(url),
     app: null,
     ports: [],
@@ -574,8 +440,8 @@ export const init = (url: Url): UpdateResult => [
     busy: null,
     error: null,
   },
-  [RefreshPorts({ foreground: false })],
-];
+  commands: [RefreshPorts({ foreground: false })],
+});
 
 const nextSelectedPort = (
   current: string,
@@ -718,33 +584,32 @@ const settingsPatchFrom = (
   };
 };
 
-const failLocal = (model: Model, message: string): UpdateResult => [
-  { ...model, busy: null, error: message },
-  [],
-];
+const failLocal = (model: Model, message: string): UpdateResult => ({
+  model: { ...model, busy: null, error: message },
+});
 
 // A sample download starts once the route names an id and its record is
 // known; the route and the snapshots facet can arrive in either order.
 const withSampleLoads = (model: Model): UpdateResult => {
-  if (model.route._tag !== "SnapshotsRoute") return [model, []];
+  if (model.route._tag !== "SnapshotsRoute") return { model };
   const pending = routeSnapshotIds(model.route).flatMap((id) => {
     if (model.snapshotLoads[id] !== undefined) return [];
     const record = model.snapshots.find((snapshot) => snapshot.id === id);
     return record ? [{ id, record }] : [];
   });
-  if (pending.length === 0) return [model, []];
+  if (pending.length === 0) return { model };
   const snapshotLoads = { ...model.snapshotLoads };
   for (const { id } of pending) snapshotLoads[id] = { status: "loading", message: null };
-  return [
-    { ...model, snapshotLoads },
-    pending.map(({ id, record }) =>
+  return {
+    model: { ...model, snapshotLoads },
+    commands: pending.map(({ id, record }) =>
       LoadSnapshotSamples({
         id,
         durationSeconds: record.totalDurationSeconds,
         sampleRateHz: record.sampleRateHz,
       }),
     ),
-  ];
+  };
 };
 
 // A viewer owns samples after its one successful download. Keep the matching
@@ -786,104 +651,79 @@ const changedChannelMap = (
 };
 
 export const update = (model: Model, message: Message): UpdateResult =>
-  Match.value(message).pipe(
-    Match.withReturnType<UpdateResult>(),
-    Match.tagsExhaustive({
-      UrlRequested: ({ request }) =>
-        request._tag === "Internal"
-          ? [model, [PushUrl({ url: UrlModule.toString(request.url) })]]
-          : [model, [LoadPage({ href: request.href })]],
-      RouteChanged: ({ url }) => withSampleLoads({ ...model, route: parseRoute(url) }),
-      NavigationDone: () => [model, []],
-      SnapshotSamplesLoaded: ({ id }) => [
-        {
-          ...model,
-          snapshotLoads: { ...model.snapshotLoads, [id]: { status: "loaded", message: null } },
-        },
-        [],
-      ],
-      SnapshotSamplesFailed: ({ id, message }) => [
-        {
-          ...model,
-          snapshotLoads: { ...model.snapshotLoads, [id]: { status: "failed", message } },
-        },
-        [],
-      ],
-      SnapshotCompareToggled: ({ id }) => {
-        if (model.compareSelection.includes(id)) {
-          return [
-            {
-              ...model,
-              compareSelection: model.compareSelection.filter((entry) => entry !== id),
-            },
-            [],
-          ];
-        }
-        // The view disables incompatible checkboxes, so this guard only holds
-        // the invariant; an incompatible id is a no-op rather than an error.
-        const candidate = model.snapshots.find((snapshot) => snapshot.id === id);
-        const anchor = model.snapshots.find(
-          (snapshot) => snapshot.id === model.compareSelection[0],
-        );
-        return !candidate || (anchor && !snapshotsCompatible(anchor, candidate))
-          ? [model, []]
-          : [{ ...model, compareSelection: [...model.compareSelection, id] }, []];
+  Message.match<UpdateResult>(message, {
+    UrlRequested: ({ request }) =>
+      request._tag === "Internal"
+        ? { model, commands: [PushUrl({ url: UrlModule.toString(request.url) })] }
+        : { model, commands: [LoadPage({ href: request.href })] },
+    RouteChanged: ({ url }) => withSampleLoads({ ...model, route: parseRoute(url) }),
+    NavigationDone: () => ({ model }),
+    SnapshotSamplesLoaded: ({ id }) => ({
+      model: {
+        ...model,
+        snapshotLoads: { ...model.snapshotLoads, [id]: { status: "loaded", message: null } },
       },
-      SnapshotDeleteToggled: ({ id }) => [
-        {
-          ...model,
-          snapshotDeleteCandidate: model.snapshotDeleteCandidate === id ? null : id,
-        },
-        [],
-      ],
-      SnapshotDeleteConfirmed: ({ id }) => [
-        {
-          ...model,
-          snapshotDeleteCandidate: null,
-          busy: "deleteSnapshot",
-          error: null,
-        },
-        [DeleteSnapshot({ id })],
-      ],
-      SnapshotFavoriteChanged: ({ id, favorite }) => [
-        { ...model, busy: "favoriteSnapshot", error: null },
-        [SetSnapshotFavorite({ id, favorite })],
-      ],
-      AppChanged: ({ app }) => [
-        {
-          ...model,
-          app,
-          selectedPort: nextSelectedPort(
-            model.selectedPort,
-            model.activeDevice,
-            app.settings.lastDevicePath,
-          ),
-          linkUp: true,
-          settingsDraft:
-            model.openMenu === "settings" ? model.settingsDraft : settingsDraftFrom(app.settings),
-        },
-        [],
-      ],
-      PortsLoaded: ({ ports }) => {
-        const refreshSettled = model.busy === "refresh";
-        return [
-          {
+    }),
+    SnapshotSamplesFailed: ({ id, message }) => ({
+      model: {
+        ...model,
+        snapshotLoads: { ...model.snapshotLoads, [id]: { status: "failed", message } },
+      },
+    }),
+    SnapshotCompareToggled: ({ id }) => {
+      if (model.compareSelection.includes(id)) {
+        return {
+          model: {
             ...model,
-            ports,
-            selectedPort: nextSelectedPort(
-              model.selectedPort,
-              model.activeDevice,
-              model.app?.settings.lastDevicePath ?? null,
-            ),
-            linkUp: true,
-            busy: refreshSettled ? null : model.busy,
-            error: refreshSettled ? null : model.error,
+            compareSelection: model.compareSelection.filter((entry) => entry !== id),
           },
-          [],
-        ];
+        };
+      }
+      // The view disables incompatible checkboxes, so this guard only holds
+      // the invariant; an incompatible id is a no-op rather than an error.
+      const candidate = model.snapshots.find((snapshot) => snapshot.id === id);
+      const anchor = model.snapshots.find((snapshot) => snapshot.id === model.compareSelection[0]);
+      return !candidate || (anchor && !snapshotsCompatible(anchor, candidate))
+        ? { model }
+        : { model: { ...model, compareSelection: [...model.compareSelection, id] } };
+    },
+    SnapshotDeleteToggled: ({ id }) => ({
+      model: {
+        ...model,
+        snapshotDeleteCandidate: model.snapshotDeleteCandidate === id ? null : id,
       },
-      PortsRescanned: ({ ports }) => [
-        {
+    }),
+    SnapshotDeleteConfirmed: ({ id }) => ({
+      model: {
+        ...model,
+        snapshotDeleteCandidate: null,
+        busy: "deleteSnapshot",
+        error: null,
+      },
+      commands: [DeleteSnapshot({ id })],
+    }),
+    SnapshotFavoriteChanged: ({ id, favorite }) => ({
+      model: { ...model, busy: "favoriteSnapshot", error: null },
+      commands: [SetSnapshotFavorite({ id, favorite })],
+    }),
+    AppChanged: ({ app }) => ({
+      model: {
+        ...model,
+        app,
+        selectedPort: nextSelectedPort(
+          model.selectedPort,
+          model.activeDevice,
+          app.settings.lastDevicePath,
+        ),
+        linkUp: true,
+        settingsDraft:
+          model.openMenu === "settings" ? model.settingsDraft : settingsDraftFrom(app.settings),
+      },
+    }),
+    PortsLoaded: ({ ports }) => {
+      const refreshSettled = model.busy === "refresh";
+      return {
+        model: {
           ...model,
           ports,
           selectedPort: nextSelectedPort(
@@ -892,234 +732,250 @@ export const update = (model: Model, message: Message): UpdateResult =>
             model.app?.settings.lastDevicePath ?? null,
           ),
           linkUp: true,
+          busy: refreshSettled ? null : model.busy,
+          error: refreshSettled ? null : model.error,
         },
-        [],
-      ],
-      ActiveDeviceChanged: ({ device }) => {
-        const connectionLost = model.activeDevice?.connected === true && device?.connected !== true;
-        const nextModel = {
-          ...model,
-          activeDevice: device,
-          selectedPort: device?.path ?? model.selectedPort,
-          status: connectionLost ? null : model.status,
-          frame: connectionLost ? null : model.frame,
-          linkUp: true,
-        };
-        return connectionLost
-          ? [nextModel, [RefreshPorts({ foreground: false })]]
-          : [nextModel, []];
-      },
-      DeviceConfigChanged: ({ config }) => [modelWithConfig(model, config), []],
-      SnapshotsChanged: ({ snapshots }) => {
-        const visibleSnapshots = withLoadedViewerSnapshots(model, snapshots);
-        return withSampleLoads({
-          ...model,
-          snapshots: visibleSnapshots,
-          linkUp: true,
-          compareSelection: model.compareSelection.filter((id) =>
-            visibleSnapshots.some((snapshot) => snapshot.id === id),
-          ),
-          snapshotDeleteCandidate: visibleSnapshots.some(
-            (snapshot) => snapshot.id === model.snapshotDeleteCandidate,
-          )
-            ? model.snapshotDeleteCandidate
-            : null,
-        });
-      },
-      DeviceStatusReceived: ({ status }) => [{ ...model, status, linkUp: true }, []],
-      FrameReceived: ({ frame }) => [{ ...model, frame }, []],
-      LivePlotMounted: () => [model, []],
-      SnapshotPlotMounted: () => [model, []],
-      RuntimeLinkDown: () => [{ ...model, linkUp: false }, []],
-      SystemThemeChanged: ({ dark }) => [{ ...model, systemDark: dark }, []],
-      CommandSettled: () => [{ ...model, busy: null, error: null }, []],
-      RtWriteSettled: () => [{ ...model, error: null }, []],
-      RtWriteFailed: ({ message }) => [{ ...model, error: message }, []],
-      RefreshPortsFailed: ({ message }) =>
-        model.busy === "refresh" ? [{ ...model, busy: null, error: message }, []] : [model, []],
-      PortsRescanFailed: ({ message }) =>
-        model.busy === null ? [{ ...model, error: message }, []] : [model, []],
-      RuntimeCommandFailed: ({ message }) => [{ ...model, busy: null, error: message }, []],
-      ActivityClearRequested: () => [
-        { ...model, busy: "clearActivity", error: null },
-        [ClearActivity()],
-      ],
-      MenuToggled: ({ menu }) => {
-        const opening = model.openMenu !== menu;
-        return [
-          {
-            ...model,
-            openMenu: opening ? menu : null,
-            snapshotLabelDraft: opening && menu === "saveSnapshot" ? "" : model.snapshotLabelDraft,
-            settingsDraft:
-              opening && menu === "settings" && model.app
-                ? settingsDraftFrom(model.app.settings)
-                : model.settingsDraft,
-          },
-          opening && menu === "ports" ? [RefreshPorts({ foreground: false })] : [],
-        ];
-      },
-      MenuClosed: () => [{ ...model, openMenu: null, snapshotDeleteCandidate: null }, []],
-      SelectedPortChanged: ({ path }) =>
-        model.activeDevice?.connected === true && model.activeDevice.path !== path
-          ? [
-              { ...model, selectedPort: path, openMenu: null, busy: "connect", error: null },
-              [ConnectDevice({ path })],
-            ]
-          : [{ ...model, selectedPort: path, openMenu: null }, []],
-      TimingTotalChanged: ({ value }) => [{ ...model, timingTotalSecondsDraft: value }, []],
-      TimingPreTriggerChanged: ({ value }) => [
-        { ...model, timingPreTriggerSecondsDraft: value },
-        [],
-      ],
-      TriggerChannelChanged: ({ value }) => [{ ...model, triggerChannelDraft: value }, []],
-      TriggerThresholdChanged: ({ value }) => [{ ...model, triggerThresholdDraft: value }, []],
-      TriggerModeChanged: ({ mode }) => [{ ...model, triggerModeDraft: mode }, []],
-      RtValueChanged: ({ index, value }) => [
-        {
-          ...model,
-          rtValueDrafts: model.rtValueDrafts.map((draft, entry) =>
-            entry === index ? value : draft,
-          ),
-        },
-        [],
-      ],
-      RtValueCommitted: ({ index, value }) => {
-        const seed = String(new Map(model.config?.rtValues ?? []).get(index) ?? "");
-        const withDraft = (draft: string): Model => ({
-          ...model,
-          rtValueDrafts: model.rtValueDrafts.map((entry, position) =>
-            position === index ? draft : entry,
-          ),
-        });
-        if (value.trim() === "") return [withDraft(seed), []];
-        const parsed = parseFinite(value);
-        if (parsed === null) return [{ ...model, error: `RT ${index + 1} must be a number.` }, []];
-        const normalized = withDraft(String(parsed));
-        return String(parsed) === seed
-          ? [normalized, []]
-          : [{ ...normalized, error: null }, [WriteRtValue({ index, value: parsed })]];
-      },
-      ChannelMapChanged: ({ channel, value }) => [
-        {
-          ...model,
-          channelMapDraft: model.channelMapDraft.map((draft, entry) =>
-            entry === channel ? value : draft,
-          ),
-        },
-        [],
-      ],
-      SnapshotLabelChanged: ({ value }) => [{ ...model, snapshotLabelDraft: value }, []],
-      SettingsTextChanged: ({ field, value }) => [
-        { ...model, settingsDraft: updateSettingsText(model.settingsDraft, field, value) },
-        [],
-      ],
-      SettingsThemeChanged: ({ theme }) => [
-        { ...model, settingsDraft: { ...model.settingsDraft, theme } },
-        [],
-      ],
-      SettingsDataBitsChanged: ({ dataBits }) => [
-        { ...model, settingsDraft: { ...model.settingsDraft, dataBits } },
-        [],
-      ],
-      SettingsStopBitsChanged: ({ stopBits }) => [
-        { ...model, settingsDraft: { ...model.settingsDraft, stopBits } },
-        [],
-      ],
-      SettingsParityChanged: ({ parity }) => [
-        { ...model, settingsDraft: { ...model.settingsDraft, parity } },
-        [],
-      ],
-      SettingsDtrToggled: () => [
-        {
-          ...model,
-          settingsDraft: { ...model.settingsDraft, dtr: !model.settingsDraft.dtr },
-        },
-        [],
-      ],
-      SettingsRtsToggled: () => [
-        {
-          ...model,
-          settingsDraft: { ...model.settingsDraft, rts: !model.settingsDraft.rts },
-        },
-        [],
-      ],
-      SettingsApplyRequested: () => {
-        const result = settingsPatchFrom(model.settingsDraft);
-        return "error" in result
-          ? failLocal(model, result.error)
-          : [
-              { ...model, openMenu: null, busy: "saveSettings", error: null },
-              [PatchSettings({ patch: result.patch })],
-            ];
-      },
-      RefreshPortsRequested: () => [
-        { ...model, busy: "refresh", error: null },
-        [RefreshPorts({ foreground: true })],
-      ],
-      ConnectRequested: () =>
-        model.selectedPort
-          ? [
-              { ...model, openMenu: null, busy: "connect", error: null },
-              [ConnectDevice({ path: model.selectedPort })],
-            ]
-          : failLocal(model, "Select a serial port before connecting."),
-      DisconnectRequested: () => [
-        { ...model, busy: "disconnect", error: null },
-        [DisconnectDevice()],
-      ],
-      RunRequested: () => [{ ...model, busy: "run", error: null }, [RunDevice()]],
-      StopRequested: () => [{ ...model, busy: "stop", error: null }, [StopDevice()]],
-      TriggerRequested: () => [{ ...model, busy: "trigger", error: null }, [TriggerDevice()]],
-      SaveSnapshotRequested: () =>
-        model.snapshotLabelDraft.trim() === ""
-          ? failLocal(model, "Enter a snapshot name.")
-          : [
-              {
-                ...model,
-                openMenu: null,
-                snapshotLabelDraft: "",
-                busy: "saveSnapshot",
-                error: null,
-              },
-              [SaveSnapshot({ label: model.snapshotLabelDraft })],
-            ],
-      SetTimingRequested: () => {
-        const totalDurationSeconds = parseFinite(model.timingTotalSecondsDraft);
-        const preTriggerSeconds = parseFinite(model.timingPreTriggerSecondsDraft);
-        if (totalDurationSeconds === null || totalDurationSeconds <= 0) {
-          return failLocal(model, "Total duration must be a positive number.");
-        }
-        if (preTriggerSeconds === null || preTriggerSeconds < 0) {
-          return failLocal(model, "Pre-trigger must be zero or greater.");
-        }
-        return [
-          { ...model, openMenu: null, busy: "setTiming", error: null },
-          [SetTiming({ totalDurationSeconds, preTriggerSeconds })],
-        ];
-      },
-      SetTriggerRequested: () => {
-        const channel = parseNonNegativeInteger(model.triggerChannelDraft);
-        const threshold = parseFinite(model.triggerThresholdDraft);
-        if (channel === null) {
-          return failLocal(model, "Trigger channel must be a non-negative integer.");
-        }
-        if (threshold === null) {
-          return failLocal(model, "Trigger threshold must be a number.");
-        }
-        return [
-          { ...model, openMenu: null, busy: "setTrigger", error: null },
-          [SetTrigger({ channel, threshold, mode: model.triggerModeDraft })],
-        ];
-      },
-      SetChannelMapRequested: () => {
-        const result = changedChannelMap(model);
-        if ("error" in result) return failLocal(model, result.error);
-        if (result.writes.length === 0) return [{ ...model, openMenu: null, error: null }, []];
-        return [
-          { ...model, openMenu: null, busy: "setChannelMap", error: null },
-          [SetChannelMap({ writes: result.writes })],
-        ];
+      };
+    },
+    PortsRescanned: ({ ports }) => ({
+      model: {
+        ...model,
+        ports,
+        selectedPort: nextSelectedPort(
+          model.selectedPort,
+          model.activeDevice,
+          model.app?.settings.lastDevicePath ?? null,
+        ),
+        linkUp: true,
       },
     }),
-  );
+    ActiveDeviceChanged: ({ device }) => {
+      const connectionLost = model.activeDevice?.connected === true && device?.connected !== true;
+      const nextModel = {
+        ...model,
+        activeDevice: device,
+        selectedPort: device?.path ?? model.selectedPort,
+        status: connectionLost ? null : model.status,
+        frame: connectionLost ? null : model.frame,
+        linkUp: true,
+      };
+      return connectionLost
+        ? { model: nextModel, commands: [RefreshPorts({ foreground: false })] }
+        : { model: nextModel };
+    },
+    DeviceConfigChanged: ({ config }) => ({ model: modelWithConfig(model, config) }),
+    SnapshotsChanged: ({ snapshots }) => {
+      const visibleSnapshots = withLoadedViewerSnapshots(model, snapshots);
+      return withSampleLoads({
+        ...model,
+        snapshots: visibleSnapshots,
+        linkUp: true,
+        compareSelection: model.compareSelection.filter((id) =>
+          visibleSnapshots.some((snapshot) => snapshot.id === id),
+        ),
+        snapshotDeleteCandidate: visibleSnapshots.some(
+          (snapshot) => snapshot.id === model.snapshotDeleteCandidate,
+        )
+          ? model.snapshotDeleteCandidate
+          : null,
+      });
+    },
+    DeviceStatusReceived: ({ status }) => ({ model: { ...model, status, linkUp: true } }),
+    FrameReceived: ({ frame }) => ({ model: { ...model, frame } }),
+    LivePlotMounted: () => ({ model }),
+    SnapshotPlotMounted: () => ({ model }),
+    RuntimeLinkDown: () => ({ model: { ...model, linkUp: false } }),
+    SystemThemeChanged: ({ dark }) => ({ model: { ...model, systemDark: dark } }),
+    CommandSettled: () => ({ model: { ...model, busy: null, error: null } }),
+    RtWriteSettled: () => ({ model: { ...model, error: null } }),
+    RtWriteFailed: ({ message }) => ({ model: { ...model, error: message } }),
+    RefreshPortsFailed: ({ message }) =>
+      model.busy === "refresh" ? { model: { ...model, busy: null, error: message } } : { model },
+    PortsRescanFailed: ({ message }) =>
+      model.busy === null ? { model: { ...model, error: message } } : { model },
+    RuntimeCommandFailed: ({ message }) => ({ model: { ...model, busy: null, error: message } }),
+    ActivityClearRequested: () => ({
+      model: { ...model, busy: "clearActivity", error: null },
+      commands: [ClearActivity()],
+    }),
+    MenuToggled: ({ menu }) => {
+      const opening = model.openMenu !== menu;
+      const nextModel: Model = {
+        ...model,
+        openMenu: opening ? menu : null,
+        snapshotLabelDraft: opening && menu === "saveSnapshot" ? "" : model.snapshotLabelDraft,
+        settingsDraft:
+          opening && menu === "settings" && model.app
+            ? settingsDraftFrom(model.app.settings)
+            : model.settingsDraft,
+      };
+      return opening && menu === "ports"
+        ? { model: nextModel, commands: [RefreshPorts({ foreground: false })] }
+        : { model: nextModel };
+    },
+    MenuClosed: () => ({ model: { ...model, openMenu: null, snapshotDeleteCandidate: null } }),
+    SelectedPortChanged: ({ path }) =>
+      model.activeDevice?.connected === true && model.activeDevice.path !== path
+        ? {
+            model: { ...model, selectedPort: path, openMenu: null, busy: "connect", error: null },
+            commands: [ConnectDevice({ path })],
+          }
+        : { model: { ...model, selectedPort: path, openMenu: null } },
+    TimingTotalChanged: ({ value }) => ({ model: { ...model, timingTotalSecondsDraft: value } }),
+    TimingPreTriggerChanged: ({ value }) => ({
+      model: { ...model, timingPreTriggerSecondsDraft: value },
+    }),
+    TriggerChannelChanged: ({ value }) => ({ model: { ...model, triggerChannelDraft: value } }),
+    TriggerThresholdChanged: ({ value }) => ({
+      model: { ...model, triggerThresholdDraft: value },
+    }),
+    TriggerModeChanged: ({ mode }) => ({ model: { ...model, triggerModeDraft: mode } }),
+    RtValueChanged: ({ index, value }) => ({
+      model: {
+        ...model,
+        rtValueDrafts: model.rtValueDrafts.map((draft, entry) => (entry === index ? value : draft)),
+      },
+    }),
+    RtValueCommitted: ({ index, value }) => {
+      const seed = String(new Map(model.config?.rtValues ?? []).get(index) ?? "");
+      const withDraft = (draft: string): Model => ({
+        ...model,
+        rtValueDrafts: model.rtValueDrafts.map((entry, position) =>
+          position === index ? draft : entry,
+        ),
+      });
+      if (value.trim() === "") return { model: withDraft(seed) };
+      const parsed = parseFinite(value);
+      if (parsed === null)
+        return { model: { ...model, error: `RT ${index + 1} must be a number.` } };
+      const normalized = withDraft(String(parsed));
+      return String(parsed) === seed
+        ? { model: normalized }
+        : {
+            model: { ...normalized, error: null },
+            commands: [WriteRtValue({ index, value: parsed })],
+          };
+    },
+    ChannelMapChanged: ({ channel, value }) => ({
+      model: {
+        ...model,
+        channelMapDraft: model.channelMapDraft.map((draft, entry) =>
+          entry === channel ? value : draft,
+        ),
+      },
+    }),
+    SnapshotLabelChanged: ({ value }) => ({ model: { ...model, snapshotLabelDraft: value } }),
+    SettingsTextChanged: ({ field, value }) => ({
+      model: { ...model, settingsDraft: updateSettingsText(model.settingsDraft, field, value) },
+    }),
+    SettingsThemeChanged: ({ theme }) => ({
+      model: { ...model, settingsDraft: { ...model.settingsDraft, theme } },
+    }),
+    SettingsDataBitsChanged: ({ dataBits }) => ({
+      model: { ...model, settingsDraft: { ...model.settingsDraft, dataBits } },
+    }),
+    SettingsStopBitsChanged: ({ stopBits }) => ({
+      model: { ...model, settingsDraft: { ...model.settingsDraft, stopBits } },
+    }),
+    SettingsParityChanged: ({ parity }) => ({
+      model: { ...model, settingsDraft: { ...model.settingsDraft, parity } },
+    }),
+    SettingsDtrToggled: () => ({
+      model: {
+        ...model,
+        settingsDraft: { ...model.settingsDraft, dtr: !model.settingsDraft.dtr },
+      },
+    }),
+    SettingsRtsToggled: () => ({
+      model: {
+        ...model,
+        settingsDraft: { ...model.settingsDraft, rts: !model.settingsDraft.rts },
+      },
+    }),
+    SettingsApplyRequested: () => {
+      const result = settingsPatchFrom(model.settingsDraft);
+      return "error" in result
+        ? failLocal(model, result.error)
+        : {
+            model: { ...model, openMenu: null, busy: "saveSettings", error: null },
+            commands: [PatchSettings({ patch: result.patch })],
+          };
+    },
+    RefreshPortsRequested: () => ({
+      model: { ...model, busy: "refresh", error: null },
+      commands: [RefreshPorts({ foreground: true })],
+    }),
+    ConnectRequested: () =>
+      model.selectedPort
+        ? {
+            model: { ...model, openMenu: null, busy: "connect", error: null },
+            commands: [ConnectDevice({ path: model.selectedPort })],
+          }
+        : failLocal(model, "Select a serial port before connecting."),
+    DisconnectRequested: () => ({
+      model: { ...model, busy: "disconnect", error: null },
+      commands: [DisconnectDevice()],
+    }),
+    RunRequested: () => ({
+      model: { ...model, busy: "run", error: null },
+      commands: [RunDevice()],
+    }),
+    StopRequested: () => ({
+      model: { ...model, busy: "stop", error: null },
+      commands: [StopDevice()],
+    }),
+    TriggerRequested: () => ({
+      model: { ...model, busy: "trigger", error: null },
+      commands: [TriggerDevice()],
+    }),
+    SaveSnapshotRequested: () =>
+      model.snapshotLabelDraft.trim() === ""
+        ? failLocal(model, "Enter a snapshot name.")
+        : {
+            model: {
+              ...model,
+              openMenu: null,
+              snapshotLabelDraft: "",
+              busy: "saveSnapshot",
+              error: null,
+            },
+            commands: [SaveSnapshot({ label: model.snapshotLabelDraft })],
+          },
+    SetTimingRequested: () => {
+      const totalDurationSeconds = parseFinite(model.timingTotalSecondsDraft);
+      const preTriggerSeconds = parseFinite(model.timingPreTriggerSecondsDraft);
+      if (totalDurationSeconds === null || totalDurationSeconds <= 0) {
+        return failLocal(model, "Total duration must be a positive number.");
+      }
+      if (preTriggerSeconds === null || preTriggerSeconds < 0) {
+        return failLocal(model, "Pre-trigger must be zero or greater.");
+      }
+      return {
+        model: { ...model, openMenu: null, busy: "setTiming", error: null },
+        commands: [SetTiming({ totalDurationSeconds, preTriggerSeconds })],
+      };
+    },
+    SetTriggerRequested: () => {
+      const channel = parseNonNegativeInteger(model.triggerChannelDraft);
+      const threshold = parseFinite(model.triggerThresholdDraft);
+      if (channel === null) {
+        return failLocal(model, "Trigger channel must be a non-negative integer.");
+      }
+      if (threshold === null) {
+        return failLocal(model, "Trigger threshold must be a number.");
+      }
+      return {
+        model: { ...model, openMenu: null, busy: "setTrigger", error: null },
+        commands: [SetTrigger({ channel, threshold, mode: model.triggerModeDraft })],
+      };
+    },
+    SetChannelMapRequested: () => {
+      const result = changedChannelMap(model);
+      if ("error" in result) return failLocal(model, result.error);
+      if (result.writes.length === 0) return { model: { ...model, openMenu: null, error: null } };
+      return {
+        model: { ...model, openMenu: null, busy: "setChannelMap", error: null },
+        commands: [SetChannelMap({ writes: result.writes })],
+      };
+    },
+  });

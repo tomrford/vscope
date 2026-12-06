@@ -1,6 +1,5 @@
 import * as stylex from "@stylexjs/stylex";
-import type { Attribute } from "foldkit/html";
-import type { html } from "foldkit/html";
+import type { Attribute, HtmlBuilder } from "foldkit/html";
 
 import { colors, shadows } from "./theme.stylex.ts";
 
@@ -16,7 +15,6 @@ type StyleInput =
   | false
   | null
   | undefined;
-type HtmlFactory<Message> = ReturnType<typeof html<Message>>;
 
 const toStyleRecord = (
   style: Readonly<{ readonly [key: string]: string | number }> | undefined,
@@ -28,7 +26,7 @@ const toStyleRecord = (
 };
 
 export const sx = <Message>(
-  h: HtmlFactory<Message>,
+  h: HtmlBuilder<Message>,
   ...styles: ReadonlyArray<StyleInput>
 ): ReadonlyArray<Attribute<Message>> => {
   const props = stylex.props(...styles);

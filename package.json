@@ -39,28 +39,28 @@
   "scripts": {
     "dev": "vite packages/ui",
     "build": "vite build --config packages/runtime/vite.config.ts && vite build packages/ui",
-    "lint": "oxlint . --deny-warnings && effect-language-service diagnostics --project tsconfig.json --format text",
+    "lint": "oxlint . --deny-warnings && effect-tsgo diagnostics --project tsconfig.json --format text",
     "typecheck": "bun check --no-script && bun check --no-script -p packages/liveplot && bun check --no-script -p packages/ui",
-    "test": "vitest run",
+    "test": "vitest run --dir packages",
     "check": "bun run lint && bun run typecheck && bun run test && bun run build && node scripts/check-release.mjs && bun fmt --check --no-script && node bin/vscope.js --help",
     "prepublishOnly": "bun run check"
   },
   "dependencies": {
-    "@effect/platform-node": "4.0.0-beta.78",
-    "@effect/platform-node-shared": "4.0.0-beta.78",
-    "@effect/sql-sqlite-node": "4.0.0-beta.78",
-    "effect": "4.0.0-beta.78",
+    "@effect/platform-node": "4.1.7",
+    "@effect/platform-node-shared": "4.1.7",
+    "@effect/sql-sqlite-node": "4.1.7",
+    "effect": "4.1.7",
     "serialport": "13.0.0"
   },
   "devDependencies": {
-    "@effect/language-service": "0.86.2",
-    "@effect/vitest": "4.0.0-beta.78",
-    "@foldkit/devtools-mcp": "0.10.0",
-    "@foldkit/vite-plugin": "0.8.0",
-    "oxlint": "1.77.0",
-    "typescript": "6.0.3",
+    "@effect/tsgo": "0.74.4",
+    "@effect/vitest": "4.1.7",
+    "@foldkit/devtools-mcp": "0.26.0",
+    "@foldkit/vite-plugin": "0.29.1",
+    "oxlint": "1.96.0",
+    "typescript": "7.0.2",
     "vite": "8.4.1",
-    "vitest": "4.1.12"
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": ">=24"
