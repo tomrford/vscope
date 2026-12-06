@@ -10,8 +10,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@effect/sql-sqlite-node": "4.0.0-beta.78",
+    "@effect/sql-sqlite-node": "4.1.7",
     "@vscope/shared": "workspace:*",
-    "effect": "4.0.0-beta.78"
+    "effect": "4.1.7"
   }
 }

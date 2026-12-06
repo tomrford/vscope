@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Console, Effect, Option, Schema } from "effect";
-import { Command, Flag } from "effect/unstable/cli";
+import { Command, Flag } from "effect/cli";
 
 import { DEFAULT_RUNTIME_PORT, makeRuntimeConfig, resolveRuntimePaths } from "./config";
 import { writeDeviceSetup } from "./device-setup";
@@ -24,7 +24,7 @@ const uiDistPath = fileURLToPath(new URL("./ui", import.meta.url));
 const deviceSetup = Command.make(
   "device-setup",
   {
-    force: Flag.boolean("force").pipe(
+    force: Flag.Boolean("force").pipe(
       Flag.withDescription("Overwrite existing files in ./vscope."),
     ),
   },
@@ -38,7 +38,7 @@ const deviceSetup = Command.make(
 const vscope = Command.make(
   "vscope",
   {
-    port: Flag.integer("port").pipe(
+    port: Flag.Int("port").pipe(
       Flag.withAlias("p"),
       Flag.filterMap(
         (value) => (value >= 1 && value <= 65535 ? Option.some(value) : Option.none()),

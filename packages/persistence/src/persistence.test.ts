@@ -5,7 +5,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import { SqliteClient } from "@effect/sql-sqlite-node";
 import { Effect, Option, Schema } from "effect";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import {
   DEFAULT_SERIAL_CONFIG,

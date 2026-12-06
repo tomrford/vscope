@@ -11,6 +11,7 @@ import {
   type SnapshotRecord,
 } from "@vscope/shared";
 import { Effect, Layer, Schema, Stream } from "effect";
+import * as NetAddress from "effect/net/NetAddress";
 import {
   Headers,
   HttpBody,
@@ -19,7 +20,7 @@ import {
   HttpClientResponse,
   HttpRouter,
   HttpServer,
-} from "effect/unstable/http";
+} from "effect/http";
 
 import { makeRuntimeConfig } from "./config";
 import { RuntimeCorePolicyError } from "./core/errors";
@@ -59,6 +60,7 @@ describe("@vscope/runtime server", () => {
         );
 
         const initialized = yield* HttpClient.post("/mcp", {
+          headers: mcpAcceptHeaders,
           body: HttpBody.jsonUnsafe({
             jsonrpc: "2.0",
             id: 1,
@@ -79,6 +81,7 @@ describe("@vscope/runtime server", () => {
         const initializedBody = yield* readJson(initialized);
         const initializedNotification = yield* HttpClientRequest.post("/mcp").pipe(
           HttpClientRequest.setHeaders({
+            ...mcpAcceptHeaders,
             "Mcp-Session-Id": sessionId,
           }),
           HttpClientRequest.bodyJsonUnsafe({
@@ -89,6 +92,7 @@ describe("@vscope/runtime server", () => {
         );
         const tools = yield* HttpClientRequest.post("/mcp").pipe(
           HttpClientRequest.setHeaders({
+            ...mcpAcceptHeaders,
             "Mcp-Session-Id": sessionId,
           }),
           HttpClientRequest.bodyJsonUnsafe({
@@ -214,8 +218,19 @@ describe("@vscope/runtime server", () => {
         const readResult = yield* callMcpTool(sessionId, 2, "vscope_read_activity", {});
         yield* callMcpTool(sessionId, 3, "vscope_clear_activity", {});
 
-        expect(JSON.stringify(readResult)).toContain('"level":"error"');
-        expect(JSON.stringify(readResult)).toContain("devices/connect: timed out");
+        // MCP requires structuredContent to be an object, so array results arrive as JSON text.
+        expect(readResult).toMatchObject({
+          result: {
+            content: [
+              {
+                type: "text",
+                text: expect.stringContaining(
+                  '"level":"error","message":"devices/connect: timed out"',
+                ),
+              },
+            ],
+          },
+        });
         expect(commands).toEqual([{ type: "activity/clear" }]);
       }),
     );
@@ -438,6 +453,8 @@ const fakePorts: ReadonlyArray<SerialPortInfo> = [
   },
 ];
 
+const mcpAcceptHeaders = { accept: "application/json, text/event-stream" };
+
 function activeCommands(): Array<CoreCommand> {
   currentCommands.length = 0;
   return currentCommands;
@@ -446,6 +463,7 @@ function activeCommands(): Array<CoreCommand> {
 function initializeMcp() {
   return Effect.gen(function* () {
     const initialized = yield* HttpClient.post("/mcp", {
+      headers: mcpAcceptHeaders,
       body: HttpBody.jsonUnsafe({
         jsonrpc: "2.0",
         id: 1,
@@ -467,6 +485,7 @@ function initializeMcp() {
 function callMcpTool(sessionId: string, id: number, name: string, args: Record<string, unknown>) {
   return HttpClientRequest.post("/mcp").pipe(
     HttpClientRequest.setHeaders({
+      ...mcpAcceptHeaders,
       "Mcp-Session-Id": sessionId,
     }),
     HttpClientRequest.bodyJsonUnsafe({
@@ -490,10 +509,11 @@ function readJson(response: HttpClientResponse.HttpClientResponse) {
 const testRuntimeRpcUrl = Effect.gen(function* () {
   const server = yield* HttpServer.HttpServer;
   const address = server.address;
-  if (address._tag === "UnixAddress") {
+  if (address._tag === "UnixPathAddress") {
     return yield* Effect.die(new Error("Runtime websocket tests require a TCP server address."));
   }
-  const hostname = address.hostname === "0.0.0.0" ? "127.0.0.1" : address.hostname;
+  const host = NetAddress.formatHost(address);
+  const hostname = host === "0.0.0.0" ? "127.0.0.1" : host;
   return runtimeRpcSocketUrl(`http://${hostname}:${address.port}`);
 });
 

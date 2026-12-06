@@ -1,6 +1,6 @@
 import { Effect, Layer, Schema } from "effect";
-import { Rpc, RpcClient, RpcGroup, RpcSerialization, RpcSchema } from "effect/unstable/rpc";
-import * as Socket from "effect/unstable/socket/Socket";
+import { Rpc, RpcClient, RpcGroup, RpcSerialization, RpcSchema } from "effect/rpc";
+import * as Socket from "effect/socket/Socket";
 
 import {
   LiveViewSettings,
@@ -150,14 +150,14 @@ export class RuntimeSettingsPatchRequest extends Schema.Class<RuntimeSettingsPat
   network: Schema.optionalKey(RuntimeNetworkSettingsPatch),
 }) {}
 
-export class RuntimeApiError extends Schema.TaggedErrorClass<RuntimeApiError>("RuntimeApiError")(
+export class RuntimeApiError extends Schema.TaggedError<RuntimeApiError>("RuntimeApiError")(
   "RuntimeApiError",
   {
     message: Schema.String,
   },
 ) {}
 
-export class RuntimeDeviceLost extends Schema.TaggedErrorClass<RuntimeDeviceLost>(
+export class RuntimeDeviceLost extends Schema.TaggedError<RuntimeDeviceLost>(
   "RuntimeDeviceLost",
 )("RuntimeDeviceLost", {
   reason: Schema.String,

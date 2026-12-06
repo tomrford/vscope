@@ -29,7 +29,7 @@ import {
   Settings,
 } from "@vscope/shared";
 import { Effect, Layer, Schema, Stream } from "effect";
-import { McpServer, Tool, Toolkit } from "effect/unstable/ai";
+import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import {
   HttpMiddleware,
   HttpRouter,
@@ -37,8 +37,8 @@ import {
   HttpServerRequest,
   HttpServerResponse,
   HttpStaticServer,
-} from "effect/unstable/http";
-import { RpcServer } from "effect/unstable/rpc";
+} from "effect/http";
+import { RpcServer } from "effect/rpc";
 
 import {
   activeDeviceDto,
@@ -237,6 +237,7 @@ export function makeRuntimeHttpLayer(config: RuntimeConfig) {
         name: "vscope",
         version: config.version,
         path: RuntimeEndpoint.mcp,
+        protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26],
       }),
     ),
   );

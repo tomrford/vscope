@@ -1,6 +1,6 @@
 import { SqliteMigrator } from "@effect/sql-sqlite-node";
 import { Effect } from "effect";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 export const persistenceMigrations = SqliteMigrator.fromRecord({
   "1_foundation": Effect.gen(function* () {

@@ -3,8 +3,8 @@ import nodePath from "node:path";
 
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
 import { Context, Effect, Layer } from "effect";
-import * as Reactivity from "effect/unstable/reactivity/Reactivity";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as Reactivity from "effect/reactivity/Reactivity";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { Persistence, type OpenPersistenceOptions } from "./api.ts";
 import {
@@ -65,7 +65,11 @@ function makeSqliteLayer(
       try: () => fs.mkdirSync(nodePath.dirname(path), { recursive: true }),
       catch: (cause) => openError(path, cause),
     }).pipe(
-      Effect.andThen(SqliteClient.make({ filename: path })),
+      Effect.andThen(
+        SqliteClient.make({ filename: path }).pipe(
+          Effect.mapError((cause) => openError(path, cause)),
+        ),
+      ),
       Effect.catchDefect((defect) => Effect.fail(openError(path, defect))),
       Effect.map((client) =>
         Context.make(SqliteClient.SqliteClient, client).pipe(
