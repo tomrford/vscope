@@ -78,7 +78,7 @@ vscope listens only on localhost and does not use authentication. Do not expose 
 
 ## Develop vscope
 
-Use Node.js 24 and pnpm 11.5.1, matching CI. [Nix](https://nixos.org/download/) with flakes enabled provides this toolchain via `flake.nix` (and `.envrc` for direnv):
+Use Node.js 24 and the pnpm version pinned in `package.json`, matching CI. [Nix](https://nixos.org/download/) with flakes enabled provides this toolchain via `flake.nix` (and `.envrc` for direnv):
 
 ```bash
 nix develop -c pnpm install --frozen-lockfile
