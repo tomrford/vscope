@@ -23,8 +23,6 @@ jobs:
           package-manager-cache: false
 
       - uses: pnpm/action-setup@v6
-        with:
-          version: 11.5.1
 
       - run: pnpm install --frozen-lockfile
       - name: Validate release
