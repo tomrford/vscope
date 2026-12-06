@@ -21,17 +21,11 @@ import {
   TriggerMode,
   errorReason,
 } from "@vscope/shared";
-import { Cause, Effect, Schema } from "effect";
-import * as Command from "foldkit/command";
-import type * as Update from "foldkit/update";
-import { defineMessageUnion } from "foldkit/message";
-import * as Navigation from "foldkit/navigation";
-import { UrlRequest } from "foldkit/navigation";
-import * as UrlModule from "foldkit/url";
-import { Url } from "foldkit/url";
+import { Cause, Effect, Layer, Schema } from "effect";
+import { Command, Component, Head, UiSchema } from "effect/ui";
 
 import { RuntimeClient, type RuntimeRpc } from "./client.ts";
-import { Route, parseRoute, routeSnapshotIds } from "./route.ts";
+import { AppRoute, routeSnapshotIds } from "./route.ts";
 import { loadSnapshotSamples, snapshotsCompatible } from "./snapshotplot.ts";
 
 // Which popover or dialog is open. Ephemeral view state, but kept in the
@@ -69,7 +63,7 @@ export type ControlAction = Schema.Schema.Type<typeof ControlAction>;
 
 const BusyState = Schema.NullOr(ControlAction);
 
-const SettingsTextField = Schema.Literals([
+export const SettingsTextField = Schema.Literals([
   "baudRate",
   "stateHz",
   "frameHz",
@@ -79,7 +73,7 @@ const SettingsTextField = Schema.Literals([
   "bufferDurationSeconds",
   "port",
 ]);
-type SettingsTextField = Schema.Schema.Type<typeof SettingsTextField>;
+export type SettingsTextField = Schema.Schema.Type<typeof SettingsTextField>;
 
 export const SettingsDraft = Schema.Struct({
   theme: Theme,
@@ -108,7 +102,7 @@ export const SnapshotLoad = Schema.Struct({
 export type SnapshotLoad = Schema.Schema.Type<typeof SnapshotLoad>;
 
 export const Model = Schema.Struct({
-  route: Route,
+  route: AppRoute,
   app: Schema.NullOr(RuntimeAppDto),
   ports: Schema.Array(RuntimePortInfo),
   activeDevice: Schema.NullOr(RuntimeActiveDevice),
@@ -143,10 +137,8 @@ export const resolvedTheme = (model: Model): "light" | "dark" => {
   return preference === "system" ? (model.systemDark ? "dark" : "light") : preference;
 };
 
-export const Message = defineMessageUnion({
-  UrlRequested: { request: UrlRequest },
-  RouteChanged: { url: Url },
-  NavigationDone: {},
+export const Message = UiSchema.TaggedEnum({
+  RouteChanged: { route: AppRoute },
   SnapshotSamplesLoaded: { id: Schema.String },
   SnapshotSamplesFailed: { id: Schema.String, message: Schema.String },
   SnapshotCompareToggled: { id: Schema.String },
@@ -161,8 +153,6 @@ export const Message = defineMessageUnion({
   SnapshotsChanged: { snapshots: Schema.Array(SnapshotRecord) },
   DeviceStatusReceived: { status: Schema.NullOr(RuntimeControlStatus) },
   FrameReceived: { frame: Schema.NullOr(RuntimeFramePayload) },
-  LivePlotMounted: {},
-  SnapshotPlotMounted: {},
   RuntimeLinkDown: {},
   SystemThemeChanged: { dark: Schema.Boolean },
   CommandSettled: {},
@@ -205,20 +195,21 @@ export const Message = defineMessageUnion({
 });
 export type Message = typeof Message.Type;
 
-type RuntimeOperation<A> = (rpc: RuntimeRpc) => Effect.Effect<A, unknown, never>;
-type UpdateResult = Update.Return<Model, Message, RuntimeClient>;
+// --- commands -------------------------------------------------------------
+//
+// Every RPC goes through a `Command.Service` whose Layer captures the shared
+// RuntimeClient, so the component requires only the Commands and a story can
+// resolve them by hand.
 
-const runtimeCommand: <A>(
+type RuntimeOperation<A> = (rpc: RuntimeRpc) => Effect.Effect<A, unknown, never>;
+
+const runtimeCommand = <A>(
+  rpc: RuntimeRpc,
   run: RuntimeOperation<A>,
   onSuccess: (value: A) => Message,
   onFailure: (message: string | null) => Message,
-) => Effect.Effect<Message, never, RuntimeClient> = Effect.fn("ui.runtimeCommand")(function* <A>(
-  run: RuntimeOperation<A>,
-  onSuccess: (value: A) => Message,
-  onFailure: (message: string | null) => Message,
-) {
-  const rpc = yield* RuntimeClient;
-  return yield* run(rpc).pipe(
+): Effect.Effect<Message> =>
+  run(rpc).pipe(
     Effect.timeout("15 seconds"),
     Effect.matchCause({
       onFailure: (cause) => {
@@ -228,35 +219,34 @@ const runtimeCommand: <A>(
       onSuccess,
     }),
   );
-});
 
-const settledCommand = (run: RuntimeOperation<unknown>) =>
+const settledCommand = (rpc: RuntimeRpc, run: RuntimeOperation<unknown>): Effect.Effect<Message> =>
   runtimeCommand(
+    rpc,
     run,
     () => Message.CommandSettled(),
     (message) => Message.RuntimeCommandFailed({ message }),
   );
 
-const PushUrl = Command.define("PushUrl", {
-  args: { url: Schema.String },
-  messages: [Message],
-  execute: ({ url }) => Navigation.pushUrl(url).pipe(Effect.as(Message.NavigationDone())),
-});
+// Builds a Command body that settles through CommandSettled or
+// RuntimeCommandFailed, over the RuntimeClient its Layer captured.
+const settled = <Args>(run: (rpc: RuntimeRpc, args: Args) => Effect.Effect<unknown, unknown>) =>
+  RuntimeClient.pipe(
+    Effect.map((rpc) => (args: Args) => settledCommand(rpc, (client) => run(client, args))),
+  );
 
-const LoadPage = Command.define("LoadPage", {
-  args: { href: Schema.String },
-  messages: [Message],
-  execute: ({ href }) => Navigation.load(href).pipe(Effect.as(Message.NavigationDone())),
-});
-
-const LoadSnapshotSamples = Command.define("LoadSnapshotSamples", {
-  args: {
-    id: Schema.String,
-    durationSeconds: Schema.Finite,
-    sampleRateHz: Schema.NullOr(Schema.Finite),
+export class LoadSnapshotSamples extends Command.Service<LoadSnapshotSamples>()(
+  "vscope/LoadSnapshotSamples",
+  {
+    args: {
+      id: Schema.String,
+      durationSeconds: Schema.Finite,
+      sampleRateHz: Schema.NullOr(Schema.Finite),
+    },
+    success: Message,
   },
-  messages: [Message],
-  execute: (payload) =>
+) {
+  static readonly layer = this.toLayer((payload) =>
     loadSnapshotSamples(payload).pipe(
       Effect.timeout("30 seconds"),
       Effect.matchCause({
@@ -268,131 +258,221 @@ const LoadSnapshotSamples = Command.define("LoadSnapshotSamples", {
         onSuccess: () => Message.SnapshotSamplesLoaded({ id: payload.id }),
       }),
     ),
-});
+  );
+}
 
-const RefreshPorts = Command.define("RefreshPorts", {
+export class RefreshPorts extends Command.Service<RefreshPorts>()("vscope/RefreshPorts", {
   args: { foreground: Schema.Boolean },
-  messages: [Message],
-  execute: ({ foreground }) =>
-    runtimeCommand(
-      (rpc) => rpc["ports.list"](),
-      (ports) => (foreground ? Message.PortsLoaded({ ports }) : Message.PortsRescanned({ ports })),
-      (message) =>
-        foreground
-          ? Message.RefreshPortsFailed({ message })
-          : Message.PortsRescanFailed({ message }),
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(
+    RuntimeClient.pipe(
+      Effect.map(
+        (rpc) =>
+          ({ foreground }: { readonly foreground: boolean }) =>
+            runtimeCommand(
+              rpc,
+              (client) => client["ports.list"](),
+              (ports) =>
+                foreground ? Message.PortsLoaded({ ports }) : Message.PortsRescanned({ ports }),
+              (message) =>
+                foreground
+                  ? Message.RefreshPortsFailed({ message })
+                  : Message.PortsRescanFailed({ message }),
+            ),
+      ),
     ),
-});
+  );
+}
 
-const ConnectDevice = Command.define("ConnectDevice", {
+export class ConnectDevice extends Command.Service<ConnectDevice>()("vscope/ConnectDevice", {
   args: { path: Schema.String },
-  messages: [Message],
-  execute: ({ path }) => settledCommand((rpc) => rpc["device.connect"]({ path })),
-});
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(
+    settled((rpc, { path }: { readonly path: string }) => rpc["device.connect"]({ path })),
+  );
+}
 
-const DisconnectDevice = Command.define("DisconnectDevice", {
-  messages: [Message],
-  execute: settledCommand((rpc) => rpc["device.disconnect"]()),
-});
+export class DisconnectDevice extends Command.Service<DisconnectDevice>()(
+  "vscope/DisconnectDevice",
+  { success: Message },
+) {
+  static readonly layer = this.toLayer(settled((rpc) => rpc["device.disconnect"]()));
+}
 
-const RunDevice = Command.define("RunDevice", {
-  messages: [Message],
-  execute: settledCommand((rpc) => rpc["device.run"]()),
-});
+export class RunDevice extends Command.Service<RunDevice>()("vscope/RunDevice", {
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(settled((rpc) => rpc["device.run"]()));
+}
 
-const StopDevice = Command.define("StopDevice", {
-  messages: [Message],
-  execute: settledCommand((rpc) => rpc["device.stop"]()),
-});
+export class StopDevice extends Command.Service<StopDevice>()("vscope/StopDevice", {
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(settled((rpc) => rpc["device.stop"]()));
+}
 
-const TriggerDevice = Command.define("TriggerDevice", {
-  messages: [Message],
-  execute: settledCommand((rpc) => rpc["device.trigger"]()),
-});
+export class TriggerDevice extends Command.Service<TriggerDevice>()("vscope/TriggerDevice", {
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(settled((rpc) => rpc["device.trigger"]()));
+}
 
-const SaveSnapshot = Command.define("SaveSnapshot", {
+export class SaveSnapshot extends Command.Service<SaveSnapshot>()("vscope/SaveSnapshot", {
   args: { label: Schema.String },
-  messages: [Message],
-  execute: ({ label }) =>
-    settledCommand((rpc) => {
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(
+    settled((rpc, { label }: { readonly label: string }) => {
       const snapshotLabel = label.trim();
       return rpc["snapshots.capture"](snapshotLabel ? { label: snapshotLabel } : {});
     }),
-});
+  );
+}
 
-const DeleteSnapshot = Command.define("DeleteSnapshot", {
+export class DeleteSnapshot extends Command.Service<DeleteSnapshot>()("vscope/DeleteSnapshot", {
   args: { id: PersistentId },
-  messages: [Message],
-  execute: ({ id }) => settledCommand((rpc) => rpc["snapshots.delete"]({ id })),
-});
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(
+    settled((rpc, { id }: { readonly id: PersistentId }) => rpc["snapshots.delete"]({ id })),
+  );
+}
 
-const SetSnapshotFavorite = Command.define("SetSnapshotFavorite", {
-  args: { id: PersistentId, favorite: Schema.Boolean },
-  messages: [Message],
-  execute: (payload) => settledCommand((rpc) => rpc["snapshots.favorite"](payload)),
-});
+export class SetSnapshotFavorite extends Command.Service<SetSnapshotFavorite>()(
+  "vscope/SetSnapshotFavorite",
+  { args: { id: PersistentId, favorite: Schema.Boolean }, success: Message },
+) {
+  static readonly layer = this.toLayer(
+    settled((rpc, payload: { readonly id: PersistentId; readonly favorite: boolean }) =>
+      rpc["snapshots.favorite"](payload),
+    ),
+  );
+}
 
-const SetTiming = Command.define("SetTiming", {
+export class SetTiming extends Command.Service<SetTiming>()("vscope/SetTiming", {
   args: {
     totalDurationSeconds: Schema.Finite,
     preTriggerSeconds: Schema.Finite,
   },
-  messages: [Message],
-  execute: (timing) => settledCommand((rpc) => rpc["device.setTiming"](timing)),
-});
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(
+    settled(
+      (
+        rpc,
+        timing: { readonly totalDurationSeconds: number; readonly preTriggerSeconds: number },
+      ) => rpc["device.setTiming"](timing),
+    ),
+  );
+}
 
-const SetTrigger = Command.define("SetTrigger", {
+export class SetTrigger extends Command.Service<SetTrigger>()("vscope/SetTrigger", {
   args: {
     channel: Schema.Int,
     threshold: Schema.Finite,
     mode: TriggerMode,
   },
-  messages: [Message],
-  execute: (trigger) => settledCommand((rpc) => rpc["device.setTrigger"](trigger)),
-});
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(
+    settled(
+      (
+        rpc,
+        trigger: {
+          readonly channel: number;
+          readonly threshold: number;
+          readonly mode: TriggerMode;
+        },
+      ) => rpc["device.setTrigger"](trigger),
+    ),
+  );
+}
 
 // RT writes run without occupying the busy state so the dialog stays live
 // while a write is in flight; they settle through their own messages so they
 // never clear a concurrent command's busy marker.
-const WriteRtValue = Command.define("WriteRtValue", {
+export class WriteRtValue extends Command.Service<WriteRtValue>()("vscope/WriteRtValue", {
   args: { index: Schema.Int, value: Schema.Finite },
-  messages: [Message],
-  execute: ({ index, value }) =>
-    runtimeCommand(
-      (rpc) => rpc["device.setRtValue"]({ index, value }),
-      () => Message.RtWriteSettled(),
-      (message) => Message.RtWriteFailed({ message }),
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(
+    RuntimeClient.pipe(
+      Effect.map(
+        (rpc) =>
+          ({ index, value }: { readonly index: number; readonly value: number }) =>
+            runtimeCommand(
+              rpc,
+              (client) => client["device.setRtValue"]({ index, value }),
+              () => Message.RtWriteSettled(),
+              (message) => Message.RtWriteFailed({ message }),
+            ),
+      ),
     ),
-});
+  );
+}
 
 const ChannelMapWrite = Schema.Struct({
   channel: Schema.Int,
   variable: Schema.Int,
 });
+type ChannelMapWrite = Schema.Schema.Type<typeof ChannelMapWrite>;
 
-const SetChannelMap = Command.define("SetChannelMap", {
+export class SetChannelMap extends Command.Service<SetChannelMap>()("vscope/SetChannelMap", {
   args: { writes: Schema.Array(ChannelMapWrite) },
-  messages: [Message],
-  execute: ({ writes }) =>
-    settledCommand((rpc) =>
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(
+    settled((rpc, { writes }: { readonly writes: ReadonlyArray<ChannelMapWrite> }) =>
       Effect.forEach(
         writes,
         ({ channel, variable }) => rpc["device.setChannelMap"]({ channel, variable }),
         { discard: true },
       ),
     ),
-});
+  );
+}
 
-const PatchSettings = Command.define("PatchSettings", {
+export class PatchSettings extends Command.Service<PatchSettings>()("vscope/PatchSettings", {
   args: { patch: RuntimeSettingsPatchRequest },
-  messages: [Message],
-  execute: ({ patch }) => settledCommand((rpc) => rpc["settings.patch"](patch)),
-});
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(
+    settled((rpc, { patch }: { readonly patch: RuntimeSettingsPatchRequest }) =>
+      rpc["settings.patch"](patch),
+    ),
+  );
+}
 
-const ClearActivity = Command.define("ClearActivity", {
-  messages: [Message],
-  execute: settledCommand((rpc) => rpc["activity.clear"]()),
-});
+export class ClearActivity extends Command.Service<ClearActivity>()("vscope/ClearActivity", {
+  success: Message,
+}) {
+  static readonly layer = this.toLayer(settled((rpc) => rpc["activity.clear"]()));
+}
+
+// Every Command's implementation. They all require the one RuntimeClient,
+// which the component provides alongside them.
+export const CommandsLive = Layer.mergeAll(
+  LoadSnapshotSamples.layer,
+  RefreshPorts.layer,
+  ConnectDevice.layer,
+  DisconnectDevice.layer,
+  RunDevice.layer,
+  StopDevice.layer,
+  TriggerDevice.layer,
+  SaveSnapshot.layer,
+  DeleteSnapshot.layer,
+  SetSnapshotFavorite.layer,
+  SetTiming.layer,
+  SetTrigger.layer,
+  WriteRtValue.layer,
+  SetChannelMap.layer,
+  PatchSettings.layer,
+  ClearActivity.layer,
+);
+
+// --- model helpers ----------------------------------------------------------
 
 const settingsDraftFrom = (settings: Settings): SettingsDraft => ({
   theme: settings.theme,
@@ -411,36 +491,33 @@ const settingsDraftFrom = (settings: Settings): SettingsDraft => ({
   port: String(settings.network.port),
 });
 
-export const init = (url: Url): UpdateResult => ({
-  model: {
-    route: parseRoute(url),
-    app: null,
-    ports: [],
-    activeDevice: null,
-    config: null,
-    snapshots: [],
-    status: null,
-    frame: null,
-    linkUp: false,
-    selectedPort: "",
-    timingTotalSecondsDraft: "",
-    timingPreTriggerSecondsDraft: "",
-    triggerChannelDraft: "",
-    triggerThresholdDraft: "",
-    triggerModeDraft: "disabled",
-    rtValueDrafts: [],
-    channelMapDraft: [],
-    snapshotLabelDraft: "",
-    compareSelection: [],
-    snapshotDeleteCandidate: null,
-    snapshotLoads: {},
-    systemDark: false,
-    settingsDraft: settingsDraftFrom(DEFAULT_SETTINGS),
-    openMenu: null,
-    busy: null,
-    error: null,
-  },
-  commands: [RefreshPorts({ foreground: false })],
+const initialModel = (route: AppRoute): Model => ({
+  route,
+  app: null,
+  ports: [],
+  activeDevice: null,
+  config: null,
+  snapshots: [],
+  status: null,
+  frame: null,
+  linkUp: false,
+  selectedPort: "",
+  timingTotalSecondsDraft: "",
+  timingPreTriggerSecondsDraft: "",
+  triggerChannelDraft: "",
+  triggerThresholdDraft: "",
+  triggerModeDraft: "disabled",
+  rtValueDrafts: [],
+  channelMapDraft: [],
+  snapshotLabelDraft: "",
+  compareSelection: [],
+  snapshotDeleteCandidate: null,
+  snapshotLoads: {},
+  systemDark: false,
+  settingsDraft: settingsDraftFrom(DEFAULT_SETTINGS),
+  openMenu: null,
+  busy: null,
+  error: null,
 });
 
 const nextSelectedPort = (
@@ -584,26 +661,33 @@ const settingsPatchFrom = (
   };
 };
 
-const failLocal = (model: Model, message: string): UpdateResult => ({
-  model: { ...model, busy: null, error: message },
+const failLocal = (model: Model, message: string): Model => ({
+  ...model,
+  busy: null,
+  error: message,
 });
 
 // A sample download starts once the route names an id and its record is
 // known; the route and the snapshots facet can arrive in either order.
-const withSampleLoads = (model: Model): UpdateResult => {
-  if (model.route._tag !== "SnapshotsRoute") return { model };
+const withSampleLoads = (
+  model: Model,
+): {
+  readonly model: Model;
+  readonly loads: ReadonlyArray<ReturnType<typeof LoadSnapshotSamples.make>>;
+} => {
+  if (model.route._tag !== "Snapshots") return { model, loads: [] };
   const pending = routeSnapshotIds(model.route).flatMap((id) => {
     if (model.snapshotLoads[id] !== undefined) return [];
     const record = model.snapshots.find((snapshot) => snapshot.id === id);
     return record ? [{ id, record }] : [];
   });
-  if (pending.length === 0) return { model };
+  if (pending.length === 0) return { model, loads: [] };
   const snapshotLoads = { ...model.snapshotLoads };
   for (const { id } of pending) snapshotLoads[id] = { status: "loading", message: null };
   return {
     model: { ...model, snapshotLoads },
-    commands: pending.map(({ id, record }) =>
-      LoadSnapshotSamples({
+    loads: pending.map(({ id, record }) =>
+      LoadSnapshotSamples.make({
         id,
         durationSeconds: record.totalDurationSeconds,
         sampleRateHz: record.sampleRateHz,
@@ -619,7 +703,7 @@ const withLoadedViewerSnapshots = (
   model: Model,
   snapshots: ReadonlyArray<SnapshotRecord>,
 ): ReadonlyArray<SnapshotRecord> => {
-  if (model.route._tag !== "SnapshotsRoute") return snapshots;
+  if (model.route._tag !== "Snapshots") return snapshots;
   const routeIds = new Set(routeSnapshotIds(model.route));
   const retained = model.snapshots.filter(
     (snapshot) =>
@@ -632,14 +716,10 @@ const withLoadedViewerSnapshots = (
 
 const changedChannelMap = (
   model: Model,
-):
-  | { readonly writes: ReadonlyArray<{ readonly channel: number; readonly variable: number }> }
-  | {
-      readonly error: string;
-    } => {
+): { readonly writes: ReadonlyArray<ChannelMapWrite> } | { readonly error: string } => {
   const current = model.config?.channelMap ?? [];
   const variableCount = model.activeDevice?.variables.length ?? 0;
-  const writes: Array<{ readonly channel: number; readonly variable: number }> = [];
+  const writes: Array<ChannelMapWrite> = [];
   for (const [channel, draft] of model.channelMapDraft.entries()) {
     const variable = parseNonNegativeInteger(draft);
     if (variable === null || variable >= variableCount) {
@@ -650,65 +730,62 @@ const changedChannelMap = (
   return { writes };
 };
 
-export const update = (model: Model, message: Message): UpdateResult =>
-  Message.match<UpdateResult>(message, {
-    UrlRequested: ({ request }) =>
-      request._tag === "Internal"
-        ? { model, commands: [PushUrl({ url: UrlModule.toString(request.url) })] }
-        : { model, commands: [LoadPage({ href: request.href })] },
-    RouteChanged: ({ url }) => withSampleLoads({ ...model, route: parseRoute(url) }),
-    NavigationDone: () => ({ model }),
-    SnapshotSamplesLoaded: ({ id }) => ({
-      model: {
-        ...model,
-        snapshotLoads: { ...model.snapshotLoads, [id]: { status: "loaded", message: null } },
-      },
-    }),
-    SnapshotSamplesFailed: ({ id, message }) => ({
-      model: {
-        ...model,
-        snapshotLoads: { ...model.snapshotLoads, [id]: { status: "failed", message } },
-      },
-    }),
-    SnapshotCompareToggled: ({ id }) => {
+// --- component logic --------------------------------------------------------
+//
+// Everything but the view, so a story tests every rule with no host. The
+// root holds the route: the first arrives through props, later ones as
+// RouteChanged from the Router subscription.
+
+const AppDef = Component.define({
+  name: "App",
+  props: Schema.Struct({ route: AppRoute }),
+  model: Model,
+  message: Message,
+});
+
+export const AppLogic = AppDef.logic({
+  init: ($) => $.set(initialModel($.props.route)).run(RefreshPorts.make({ foreground: false })),
+  update: {
+    RouteChanged: ($, { route }) => {
+      const { model, loads } = withSampleLoads({ ...$.model, route });
+      return $.set(model).run(...loads);
+    },
+    SnapshotSamplesLoaded: ($, { id }) =>
+      $.evolve({
+        snapshotLoads: (loads) => ({ ...loads, [id]: { status: "loaded", message: null } }),
+      }),
+    SnapshotSamplesFailed: ($, { id, message }) =>
+      $.evolve({
+        snapshotLoads: (loads) => ({ ...loads, [id]: { status: "failed", message } }),
+      }),
+    SnapshotCompareToggled: ($, { id }) => {
+      const model = $.model;
       if (model.compareSelection.includes(id)) {
-        return {
-          model: {
-            ...model,
-            compareSelection: model.compareSelection.filter((entry) => entry !== id),
-          },
-        };
+        return $.evolve({
+          compareSelection: (selection) => selection.filter((entry) => entry !== id),
+        });
       }
       // The view disables incompatible checkboxes, so this guard only holds
       // the invariant; an incompatible id is a no-op rather than an error.
       const candidate = model.snapshots.find((snapshot) => snapshot.id === id);
       const anchor = model.snapshots.find((snapshot) => snapshot.id === model.compareSelection[0]);
       return !candidate || (anchor && !snapshotsCompatible(anchor, candidate))
-        ? { model }
-        : { model: { ...model, compareSelection: [...model.compareSelection, id] } };
+        ? model
+        : $.evolve({ compareSelection: (selection) => [...selection, id] });
     },
-    SnapshotDeleteToggled: ({ id }) => ({
-      model: {
-        ...model,
-        snapshotDeleteCandidate: model.snapshotDeleteCandidate === id ? null : id,
-      },
-    }),
-    SnapshotDeleteConfirmed: ({ id }) => ({
-      model: {
-        ...model,
-        snapshotDeleteCandidate: null,
-        busy: "deleteSnapshot",
-        error: null,
-      },
-      commands: [DeleteSnapshot({ id })],
-    }),
-    SnapshotFavoriteChanged: ({ id, favorite }) => ({
-      model: { ...model, busy: "favoriteSnapshot", error: null },
-      commands: [SetSnapshotFavorite({ id, favorite })],
-    }),
-    AppChanged: ({ app }) => ({
-      model: {
-        ...model,
+    SnapshotDeleteToggled: ($, { id }) =>
+      $.evolve({ snapshotDeleteCandidate: (candidate) => (candidate === id ? null : id) }),
+    SnapshotDeleteConfirmed: ($, { id }) =>
+      $.evolve({ snapshotDeleteCandidate: null, busy: "deleteSnapshot", error: null }).run(
+        DeleteSnapshot.make({ id }),
+      ),
+    SnapshotFavoriteChanged: ($, { id, favorite }) =>
+      $.evolve({ busy: "favoriteSnapshot", error: null }).run(
+        SetSnapshotFavorite.make({ id, favorite }),
+      ),
+    AppChanged: ($, { app }) => {
+      const model = $.model;
+      return $.evolve({
         app,
         selectedPort: nextSelectedPort(
           model.selectedPort,
@@ -718,28 +795,12 @@ export const update = (model: Model, message: Message): UpdateResult =>
         linkUp: true,
         settingsDraft:
           model.openMenu === "settings" ? model.settingsDraft : settingsDraftFrom(app.settings),
-      },
-    }),
-    PortsLoaded: ({ ports }) => {
-      const refreshSettled = model.busy === "refresh";
-      return {
-        model: {
-          ...model,
-          ports,
-          selectedPort: nextSelectedPort(
-            model.selectedPort,
-            model.activeDevice,
-            model.app?.settings.lastDevicePath ?? null,
-          ),
-          linkUp: true,
-          busy: refreshSettled ? null : model.busy,
-          error: refreshSettled ? null : model.error,
-        },
-      };
+      });
     },
-    PortsRescanned: ({ ports }) => ({
-      model: {
-        ...model,
+    PortsLoaded: ($, { ports }) => {
+      const model = $.model;
+      const refreshSettled = model.busy === "refresh";
+      return $.evolve({
         ports,
         selectedPort: nextSelectedPort(
           model.selectedPort,
@@ -747,26 +808,37 @@ export const update = (model: Model, message: Message): UpdateResult =>
           model.app?.settings.lastDevicePath ?? null,
         ),
         linkUp: true,
-      },
-    }),
-    ActiveDeviceChanged: ({ device }) => {
+        busy: refreshSettled ? null : model.busy,
+        error: refreshSettled ? null : model.error,
+      });
+    },
+    PortsRescanned: ($, { ports }) =>
+      $.evolve({
+        ports,
+        selectedPort: nextSelectedPort(
+          $.model.selectedPort,
+          $.model.activeDevice,
+          $.model.app?.settings.lastDevicePath ?? null,
+        ),
+        linkUp: true,
+      }),
+    ActiveDeviceChanged: ($, { device }) => {
+      const model = $.model;
       const connectionLost = model.activeDevice?.connected === true && device?.connected !== true;
-      const nextModel = {
-        ...model,
+      const next = $.evolve({
         activeDevice: device,
         selectedPort: device?.path ?? model.selectedPort,
         status: connectionLost ? null : model.status,
         frame: connectionLost ? null : model.frame,
         linkUp: true,
-      };
-      return connectionLost
-        ? { model: nextModel, commands: [RefreshPorts({ foreground: false })] }
-        : { model: nextModel };
+      });
+      return connectionLost ? next.run(RefreshPorts.make({ foreground: false })) : next;
     },
-    DeviceConfigChanged: ({ config }) => ({ model: modelWithConfig(model, config) }),
-    SnapshotsChanged: ({ snapshots }) => {
+    DeviceConfigChanged: ($, { config }) => modelWithConfig($.model, config),
+    SnapshotsChanged: ($, { snapshots }) => {
+      const model = $.model;
       const visibleSnapshots = withLoadedViewerSnapshots(model, snapshots);
-      return withSampleLoads({
+      const { model: next, loads } = withSampleLoads({
         ...model,
         snapshots: visibleSnapshots,
         linkUp: true,
@@ -779,64 +851,55 @@ export const update = (model: Model, message: Message): UpdateResult =>
           ? model.snapshotDeleteCandidate
           : null,
       });
+      return $.set(next).run(...loads);
     },
-    DeviceStatusReceived: ({ status }) => ({ model: { ...model, status, linkUp: true } }),
-    FrameReceived: ({ frame }) => ({ model: { ...model, frame } }),
-    LivePlotMounted: () => ({ model }),
-    SnapshotPlotMounted: () => ({ model }),
-    RuntimeLinkDown: () => ({ model: { ...model, linkUp: false } }),
-    SystemThemeChanged: ({ dark }) => ({ model: { ...model, systemDark: dark } }),
-    CommandSettled: () => ({ model: { ...model, busy: null, error: null } }),
-    RtWriteSettled: () => ({ model: { ...model, error: null } }),
-    RtWriteFailed: ({ message }) => ({ model: { ...model, error: message } }),
-    RefreshPortsFailed: ({ message }) =>
-      model.busy === "refresh" ? { model: { ...model, busy: null, error: message } } : { model },
-    PortsRescanFailed: ({ message }) =>
-      model.busy === null ? { model: { ...model, error: message } } : { model },
-    RuntimeCommandFailed: ({ message }) => ({ model: { ...model, busy: null, error: message } }),
-    ActivityClearRequested: () => ({
-      model: { ...model, busy: "clearActivity", error: null },
-      commands: [ClearActivity()],
-    }),
-    MenuToggled: ({ menu }) => {
+    DeviceStatusReceived: ($, { status }) => $.evolve({ status, linkUp: true }),
+    FrameReceived: ($, { frame }) => $.evolve({ frame }),
+    RuntimeLinkDown: ($) => $.evolve({ linkUp: false }),
+    SystemThemeChanged: ($, { dark }) => $.evolve({ systemDark: dark }),
+    CommandSettled: ($) => $.evolve({ busy: null, error: null }),
+    RtWriteSettled: ($) => $.evolve({ error: null }),
+    RtWriteFailed: ($, { message }) => $.evolve({ error: message }),
+    RefreshPortsFailed: ($, { message }) =>
+      $.model.busy === "refresh" ? $.evolve({ busy: null, error: message }) : $.model,
+    PortsRescanFailed: ($, { message }) =>
+      $.model.busy === null ? $.evolve({ error: message }) : $.model,
+    RuntimeCommandFailed: ($, { message }) => $.evolve({ busy: null, error: message }),
+    ActivityClearRequested: ($) =>
+      $.evolve({ busy: "clearActivity", error: null }).run(ClearActivity.make()),
+    MenuToggled: ($, { menu }) => {
+      const model = $.model;
       const opening = model.openMenu !== menu;
-      const nextModel: Model = {
-        ...model,
+      const next = $.evolve({
         openMenu: opening ? menu : null,
         snapshotLabelDraft: opening && menu === "saveSnapshot" ? "" : model.snapshotLabelDraft,
         settingsDraft:
           opening && menu === "settings" && model.app
             ? settingsDraftFrom(model.app.settings)
             : model.settingsDraft,
-      };
+      });
       return opening && menu === "ports"
-        ? { model: nextModel, commands: [RefreshPorts({ foreground: false })] }
-        : { model: nextModel };
+        ? next.run(RefreshPorts.make({ foreground: false }))
+        : next;
     },
-    MenuClosed: () => ({ model: { ...model, openMenu: null, snapshotDeleteCandidate: null } }),
-    SelectedPortChanged: ({ path }) =>
-      model.activeDevice?.connected === true && model.activeDevice.path !== path
-        ? {
-            model: { ...model, selectedPort: path, openMenu: null, busy: "connect", error: null },
-            commands: [ConnectDevice({ path })],
-          }
-        : { model: { ...model, selectedPort: path, openMenu: null } },
-    TimingTotalChanged: ({ value }) => ({ model: { ...model, timingTotalSecondsDraft: value } }),
-    TimingPreTriggerChanged: ({ value }) => ({
-      model: { ...model, timingPreTriggerSecondsDraft: value },
-    }),
-    TriggerChannelChanged: ({ value }) => ({ model: { ...model, triggerChannelDraft: value } }),
-    TriggerThresholdChanged: ({ value }) => ({
-      model: { ...model, triggerThresholdDraft: value },
-    }),
-    TriggerModeChanged: ({ mode }) => ({ model: { ...model, triggerModeDraft: mode } }),
-    RtValueChanged: ({ index, value }) => ({
-      model: {
-        ...model,
-        rtValueDrafts: model.rtValueDrafts.map((draft, entry) => (entry === index ? value : draft)),
-      },
-    }),
-    RtValueCommitted: ({ index, value }) => {
+    MenuClosed: ($) => $.evolve({ openMenu: null, snapshotDeleteCandidate: null }),
+    SelectedPortChanged: ($, { path }) =>
+      $.model.activeDevice?.connected === true && $.model.activeDevice.path !== path
+        ? $.evolve({ selectedPort: path, openMenu: null, busy: "connect", error: null }).run(
+            ConnectDevice.make({ path }),
+          )
+        : $.evolve({ selectedPort: path, openMenu: null }),
+    TimingTotalChanged: ($, { value }) => $.evolve({ timingTotalSecondsDraft: value }),
+    TimingPreTriggerChanged: ($, { value }) => $.evolve({ timingPreTriggerSecondsDraft: value }),
+    TriggerChannelChanged: ($, { value }) => $.evolve({ triggerChannelDraft: value }),
+    TriggerThresholdChanged: ($, { value }) => $.evolve({ triggerThresholdDraft: value }),
+    TriggerModeChanged: ($, { mode }) => $.evolve({ triggerModeDraft: mode }),
+    RtValueChanged: ($, { index, value }) =>
+      $.evolve({
+        rtValueDrafts: (drafts) => drafts.map((draft, entry) => (entry === index ? value : draft)),
+      }),
+    RtValueCommitted: ($, { index, value }) => {
+      const model = $.model;
       const seed = String(new Map(model.config?.rtValues ?? []).get(index) ?? "");
       const withDraft = (draft: string): Model => ({
         ...model,
@@ -844,138 +907,100 @@ export const update = (model: Model, message: Message): UpdateResult =>
           position === index ? draft : entry,
         ),
       });
-      if (value.trim() === "") return { model: withDraft(seed) };
+      if (value.trim() === "") return withDraft(seed);
       const parsed = parseFinite(value);
-      if (parsed === null)
-        return { model: { ...model, error: `RT ${index + 1} must be a number.` } };
+      if (parsed === null) return { ...model, error: `RT ${index + 1} must be a number.` };
       const normalized = withDraft(String(parsed));
       return String(parsed) === seed
-        ? { model: normalized }
-        : {
-            model: { ...normalized, error: null },
-            commands: [WriteRtValue({ index, value: parsed })],
-          };
+        ? normalized
+        : $.set({ ...normalized, error: null }).run(WriteRtValue.make({ index, value: parsed }));
     },
-    ChannelMapChanged: ({ channel, value }) => ({
-      model: {
-        ...model,
-        channelMapDraft: model.channelMapDraft.map((draft, entry) =>
-          entry === channel ? value : draft,
-        ),
-      },
-    }),
-    SnapshotLabelChanged: ({ value }) => ({ model: { ...model, snapshotLabelDraft: value } }),
-    SettingsTextChanged: ({ field, value }) => ({
-      model: { ...model, settingsDraft: updateSettingsText(model.settingsDraft, field, value) },
-    }),
-    SettingsThemeChanged: ({ theme }) => ({
-      model: { ...model, settingsDraft: { ...model.settingsDraft, theme } },
-    }),
-    SettingsDataBitsChanged: ({ dataBits }) => ({
-      model: { ...model, settingsDraft: { ...model.settingsDraft, dataBits } },
-    }),
-    SettingsStopBitsChanged: ({ stopBits }) => ({
-      model: { ...model, settingsDraft: { ...model.settingsDraft, stopBits } },
-    }),
-    SettingsParityChanged: ({ parity }) => ({
-      model: { ...model, settingsDraft: { ...model.settingsDraft, parity } },
-    }),
-    SettingsDtrToggled: () => ({
-      model: {
-        ...model,
-        settingsDraft: { ...model.settingsDraft, dtr: !model.settingsDraft.dtr },
-      },
-    }),
-    SettingsRtsToggled: () => ({
-      model: {
-        ...model,
-        settingsDraft: { ...model.settingsDraft, rts: !model.settingsDraft.rts },
-      },
-    }),
-    SettingsApplyRequested: () => {
-      const result = settingsPatchFrom(model.settingsDraft);
+    ChannelMapChanged: ($, { channel, value }) =>
+      $.evolve({
+        channelMapDraft: (drafts) =>
+          drafts.map((draft, entry) => (entry === channel ? value : draft)),
+      }),
+    SnapshotLabelChanged: ($, { value }) => $.evolve({ snapshotLabelDraft: value }),
+    SettingsTextChanged: ($, { field, value }) =>
+      $.evolve({ settingsDraft: (draft) => updateSettingsText(draft, field, value) }),
+    SettingsThemeChanged: ($, { theme }) =>
+      $.evolve({ settingsDraft: (draft) => ({ ...draft, theme }) }),
+    SettingsDataBitsChanged: ($, { dataBits }) =>
+      $.evolve({ settingsDraft: (draft) => ({ ...draft, dataBits }) }),
+    SettingsStopBitsChanged: ($, { stopBits }) =>
+      $.evolve({ settingsDraft: (draft) => ({ ...draft, stopBits }) }),
+    SettingsParityChanged: ($, { parity }) =>
+      $.evolve({ settingsDraft: (draft) => ({ ...draft, parity }) }),
+    SettingsDtrToggled: ($) =>
+      $.evolve({ settingsDraft: (draft) => ({ ...draft, dtr: !draft.dtr }) }),
+    SettingsRtsToggled: ($) =>
+      $.evolve({ settingsDraft: (draft) => ({ ...draft, rts: !draft.rts }) }),
+    SettingsApplyRequested: ($) => {
+      const result = settingsPatchFrom($.model.settingsDraft);
       return "error" in result
-        ? failLocal(model, result.error)
-        : {
-            model: { ...model, openMenu: null, busy: "saveSettings", error: null },
-            commands: [PatchSettings({ patch: result.patch })],
-          };
+        ? failLocal($.model, result.error)
+        : $.evolve({ openMenu: null, busy: "saveSettings", error: null }).run(
+            PatchSettings.make({ patch: result.patch }),
+          );
     },
-    RefreshPortsRequested: () => ({
-      model: { ...model, busy: "refresh", error: null },
-      commands: [RefreshPorts({ foreground: true })],
-    }),
-    ConnectRequested: () =>
-      model.selectedPort
-        ? {
-            model: { ...model, openMenu: null, busy: "connect", error: null },
-            commands: [ConnectDevice({ path: model.selectedPort })],
-          }
-        : failLocal(model, "Select a serial port before connecting."),
-    DisconnectRequested: () => ({
-      model: { ...model, busy: "disconnect", error: null },
-      commands: [DisconnectDevice()],
-    }),
-    RunRequested: () => ({
-      model: { ...model, busy: "run", error: null },
-      commands: [RunDevice()],
-    }),
-    StopRequested: () => ({
-      model: { ...model, busy: "stop", error: null },
-      commands: [StopDevice()],
-    }),
-    TriggerRequested: () => ({
-      model: { ...model, busy: "trigger", error: null },
-      commands: [TriggerDevice()],
-    }),
-    SaveSnapshotRequested: () =>
-      model.snapshotLabelDraft.trim() === ""
-        ? failLocal(model, "Enter a snapshot name.")
-        : {
-            model: {
-              ...model,
-              openMenu: null,
-              snapshotLabelDraft: "",
-              busy: "saveSnapshot",
-              error: null,
-            },
-            commands: [SaveSnapshot({ label: model.snapshotLabelDraft })],
-          },
-    SetTimingRequested: () => {
-      const totalDurationSeconds = parseFinite(model.timingTotalSecondsDraft);
-      const preTriggerSeconds = parseFinite(model.timingPreTriggerSecondsDraft);
+    RefreshPortsRequested: ($) =>
+      $.evolve({ busy: "refresh", error: null }).run(RefreshPorts.make({ foreground: true })),
+    ConnectRequested: ($) =>
+      $.model.selectedPort
+        ? $.evolve({ openMenu: null, busy: "connect", error: null }).run(
+            ConnectDevice.make({ path: $.model.selectedPort }),
+          )
+        : failLocal($.model, "Select a serial port before connecting."),
+    DisconnectRequested: ($) =>
+      $.evolve({ busy: "disconnect", error: null }).run(DisconnectDevice.make()),
+    RunRequested: ($) => $.evolve({ busy: "run", error: null }).run(RunDevice.make()),
+    StopRequested: ($) => $.evolve({ busy: "stop", error: null }).run(StopDevice.make()),
+    TriggerRequested: ($) => $.evolve({ busy: "trigger", error: null }).run(TriggerDevice.make()),
+    SaveSnapshotRequested: ($) =>
+      $.model.snapshotLabelDraft.trim() === ""
+        ? failLocal($.model, "Enter a snapshot name.")
+        : $.evolve({
+            openMenu: null,
+            snapshotLabelDraft: "",
+            busy: "saveSnapshot",
+            error: null,
+          }).run(SaveSnapshot.make({ label: $.model.snapshotLabelDraft })),
+    SetTimingRequested: ($) => {
+      const totalDurationSeconds = parseFinite($.model.timingTotalSecondsDraft);
+      const preTriggerSeconds = parseFinite($.model.timingPreTriggerSecondsDraft);
       if (totalDurationSeconds === null || totalDurationSeconds <= 0) {
-        return failLocal(model, "Total duration must be a positive number.");
+        return failLocal($.model, "Total duration must be a positive number.");
       }
       if (preTriggerSeconds === null || preTriggerSeconds < 0) {
-        return failLocal(model, "Pre-trigger must be zero or greater.");
+        return failLocal($.model, "Pre-trigger must be zero or greater.");
       }
-      return {
-        model: { ...model, openMenu: null, busy: "setTiming", error: null },
-        commands: [SetTiming({ totalDurationSeconds, preTriggerSeconds })],
-      };
+      return $.evolve({ openMenu: null, busy: "setTiming", error: null }).run(
+        SetTiming.make({ totalDurationSeconds, preTriggerSeconds }),
+      );
     },
-    SetTriggerRequested: () => {
-      const channel = parseNonNegativeInteger(model.triggerChannelDraft);
-      const threshold = parseFinite(model.triggerThresholdDraft);
+    SetTriggerRequested: ($) => {
+      const channel = parseNonNegativeInteger($.model.triggerChannelDraft);
+      const threshold = parseFinite($.model.triggerThresholdDraft);
       if (channel === null) {
-        return failLocal(model, "Trigger channel must be a non-negative integer.");
+        return failLocal($.model, "Trigger channel must be a non-negative integer.");
       }
       if (threshold === null) {
-        return failLocal(model, "Trigger threshold must be a number.");
+        return failLocal($.model, "Trigger threshold must be a number.");
       }
-      return {
-        model: { ...model, openMenu: null, busy: "setTrigger", error: null },
-        commands: [SetTrigger({ channel, threshold, mode: model.triggerModeDraft })],
-      };
+      return $.evolve({ openMenu: null, busy: "setTrigger", error: null }).run(
+        SetTrigger.make({ channel, threshold, mode: $.model.triggerModeDraft }),
+      );
     },
-    SetChannelMapRequested: () => {
-      const result = changedChannelMap(model);
-      if ("error" in result) return failLocal(model, result.error);
-      if (result.writes.length === 0) return { model: { ...model, openMenu: null, error: null } };
-      return {
-        model: { ...model, openMenu: null, busy: "setChannelMap", error: null },
-        commands: [SetChannelMap({ writes: result.writes })],
-      };
+    SetChannelMapRequested: ($) => {
+      const result = changedChannelMap($.model);
+      if ("error" in result) return failLocal($.model, result.error);
+      if (result.writes.length === 0) return $.evolve({ openMenu: null, error: null });
+      return $.evolve({ openMenu: null, busy: "setChannelMap", error: null }).run(
+        SetChannelMap.make({ writes: result.writes }),
+      );
     },
-  });
+  },
+  head: ({ model }) => [
+    Head.title(model.route._tag === "Snapshots" ? "vscope · snapshots" : "vscope"),
+  ],
+});

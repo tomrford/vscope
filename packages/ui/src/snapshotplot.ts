@@ -11,7 +11,7 @@ import { Effect, Option, Schema } from "effect";
 
 import { channelColor } from "./liveplot.ts";
 
-// Snapshot sample data and the shared viewport live outside the Foldkit model,
+// Snapshot sample data and the shared viewport live outside the UI model,
 // mirroring liveplot.ts: the model tracks load status and route only, while
 // the canvases and their pan/zoom interactions render from this store.
 

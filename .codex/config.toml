@@ -1,7 +1,2 @@
-[mcp_servers.foldkit-devtools]
-command = "bun"
-args = ["x", "--no-install", "foldkit-devtools-mcp"]
-
-[mcp_servers.foldkit-devtools.env]
-FOLDKIT_DEVTOOLS_MCP_HOST = "localhost"
-FOLDKIT_DEVTOOLS_MCP_PORT = "9988"
+[mcp_servers.effect-ui]
+url = "http://127.0.0.1:4774/mcp"

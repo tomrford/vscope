@@ -51,11 +51,10 @@ for (const asset of [...javaScriptAssets, ...cssAssets]) {
 const javaScript = await readFile(path.join(distDir, javaScriptAssets[0]), "utf8");
 const releaseText = `${html}\n${javaScript}`;
 const forbiddenMarkers = [
-  "9988",
-  "foldkit:devTools:event",
-  "foldkit:devTools:request",
+  "4774",
+  "effect-ui-devtools",
+  "/@effect-ui/",
   "vite:beforeFullReload",
-  "No response from @foldkit/vite-plugin",
   "/@vite/client",
   "virtual:stylex:runtime",
   "/src/entry.ts",
@@ -68,13 +67,9 @@ if (foundMarkers.length > 0) {
 
 const packageJson = JSON.parse(await readFile(path.join(rootDir, "package.json"), "utf8"));
 const productionDependencies = packageJson.dependencies ?? {};
-const browserOnlyDependencies = [
-  "@effect/platform-browser",
-  "foldkit",
-  "@foldkit/devtools-mcp",
-  "@foldkit/vite-plugin",
-  "vite",
-].filter((dependency) => Object.hasOwn(productionDependencies, dependency));
+const browserOnlyDependencies = ["@effect/ui-devtools", "vite"].filter((dependency) =>
+  Object.hasOwn(productionDependencies, dependency),
+);
 
 if (browserOnlyDependencies.length > 0) {
   throw new Error(
