@@ -1,0 +1,9 @@
+pub mod config;
+pub mod core;
+pub mod device_setup;
+pub mod mcp;
+pub mod model;
+pub mod persistence;
+pub mod protocol;
+pub mod serial;
+pub mod server;
