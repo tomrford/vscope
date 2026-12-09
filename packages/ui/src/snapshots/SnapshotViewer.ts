@@ -31,7 +31,7 @@ export const AttachSnapshotPlot = Mount.make(
 
 type SamplesResults = Component.KeyedResults<typeof SnapshotSamples>;
 
-export const SnapshotViewerMessage = UiSchema.TaggedEnum({
+const SnapshotViewerMessage = UiSchema.TaggedEnum({
   IndexChanged: { index: Schema.Array(SnapshotRecord) },
   ClickedExport: {},
 });

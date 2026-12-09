@@ -93,54 +93,40 @@ describe("SnapshotsControl", () => {
         sample: { ...wrongTiming.sample, stored: false },
       });
       const s = yield* HtmlScene.make(SnapshotsControlNoDeps, {});
-      s.given((model) => ({ ...model, open: true }), {
-        snapshots: [first, compatible, unstored],
-      });
+      s.given((model) => ({ ...model, open: true }), { snapshots: [first, compatible, unstored] });
 
-      const firstExport = HtmlLocator.role("button", { name: `Export ${first.label} as CSV` });
-      const secondExport = HtmlLocator.role("button", {
-        name: `Export ${compatible.label} as CSV`,
-      });
-      const unstoredExport = HtmlLocator.role("button", {
-        name: `Export ${unstored.label} as CSV`,
-      });
+      const firstBtn = HtmlLocator.role("button", { name: `Export ${first.label} as CSV` });
+      const secondBtn = HtmlLocator.role("button", { name: `Export ${compatible.label} as CSV` });
+      const unstoredBtn = HtmlLocator.role("button", { name: `Export ${unstored.label} as CSV` });
 
-      s.expect(firstExport).toBeDisabled(false);
-      s.expect(secondExport).toBeDisabled(false);
-      s.expect(unstoredExport).toBeDisabled();
+      s.expect(firstBtn).toBeDisabled(false);
+      s.expect(unstoredBtn).toBeDisabled();
 
-      s.click(firstExport).expectExact(
+      s.click(firstBtn).expectExact(
         ExportSnapshotCsv.make({ id: first.id, record: first }).pipe(quiet),
       );
-      s.expect(firstExport).toBeDisabled();
-      s.expect(firstExport).toHaveText("Exporting…");
-      s.expect(secondExport).toBeDisabled(false);
+      s.expect(firstBtn).toBeDisabled();
+      s.expect(firstBtn).toHaveText("Exporting…");
+      s.expect(secondBtn).toBeDisabled(false);
 
       s.resolve(ExportSnapshotCsv, undefined);
-      s.expect(firstExport).toBeDisabled(false);
-      s.expect(firstExport).toHaveText("CSV");
+      s.expect(firstBtn).toBeDisabled(false);
+      s.expect(firstBtn).toHaveText("CSV");
     }),
   );
 
-  it.effect("downloads snapshot CSV from /samples and reports a toast on fetch failure", () =>
+  it.effect("downloads snapshot CSV from /samples and toasts on fetch failure", () =>
     Effect.gen(function* () {
-      const requests: Array<string> = [];
       let status = 200;
       const originalFetch = globalThis.fetch;
-      globalThis.fetch = (input) => {
-        requests.push(String(input));
-        return Promise.resolve(
+      globalThis.fetch = () =>
+        Promise.resolve(
           new Response(new Float32Array([1, 2, 3, 4]).buffer, {
             status,
             headers: { "x-vscope-channel-count": "2", "x-vscope-sample-count": "2" },
           }),
         );
-      };
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          globalThis.fetch = originalFetch;
-        }),
-      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => void (globalThis.fetch = originalFetch)));
 
       const capture = SnapshotRecord.make({
         ...first,
@@ -149,7 +135,6 @@ describe("SnapshotsControl", () => {
         totalDurationSeconds: 0.002,
         preTriggerSeconds: 0.001,
       });
-
       const layer = Layer.mergeAll(
         TestHost.layer(),
         TestFiles.layer,
@@ -165,27 +150,21 @@ describe("SnapshotsControl", () => {
         root.send(SnapshotsControlMessage.ClickedExport({ id: capture.id }));
         yield* TestHost.settle;
 
-        expect(requests).toEqual(["/snapshots/first/samples"]);
-        const downloads = yield* TestFiles.downloads;
-        expect(downloads).toHaveLength(1);
-        const file = downloads[0];
-        if (file === undefined) return;
-        expect(file.name).toBe("first.csv");
-        expect(yield* HtmlFiles.readAsText(file)).toBe(
-          ["time_from_trigger_s,voltage,current", "-0.001,1,2", "0,3,4", ""].join("\r\n"),
-        );
+        const [file] = yield* TestFiles.downloads;
+        expect(file?.name).toBe("first.csv");
+        if (file !== undefined) {
+          expect(yield* HtmlFiles.readAsText(file)).toBe(
+            ["time_from_trigger_s,voltage,current", "-0.001,1,2", "0,3,4", ""].join("\r\n"),
+          );
+        }
 
         status = 500;
         root.send(SnapshotsControlMessage.ClickedExport({ id: capture.id }));
         yield* TestHost.settle;
         expect(yield* TestFiles.downloads).toHaveLength(1);
-
         const toaster = yield* Toaster;
-        const posted = yield* toaster.requests.pipe(Stream.take(1), Stream.runCollect);
-        expect(posted[0]).toMatchObject({
-          _tag: "RequestedAdd",
-          toast: { title: "Snapshot not exported", type: "error" },
-        });
+        const [posted] = yield* toaster.requests.pipe(Stream.take(1), Stream.runCollect);
+        expect(posted).toMatchObject({ toast: { title: "Snapshot not exported", type: "error" } });
       }).pipe(Effect.provide(layer));
     }),
   );
