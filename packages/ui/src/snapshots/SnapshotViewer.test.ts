@@ -1,11 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { HtmlScene } from "effect/ui/html/testing";
+import { Component } from "effect/ui";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 
 import { SnapshotSamplesError } from "../snapshotplot.ts";
 import { snapshot } from "../testFixtures.ts";
-import { AttachSnapshotPlot, SnapshotViewer } from "./SnapshotViewer.ts";
+import { AttachSnapshotPlot, DownloadSnapshotsCsv, SnapshotViewer } from "./SnapshotViewer.ts";
 
 const capture = snapshot("snap-1");
 const args = { id: capture.id, durationSeconds: 0.1, sampleRateHz: 10_000 };
@@ -50,6 +51,11 @@ describe("SnapshotViewer", () => {
         .expect(Locator.text("Snapshot not found."))
         .toBeAbsent();
       expect(s.queryInfo.find(({ name }) => name === "samples")?.args).toEqual([args]);
+      s.click(HtmlLocator.role("button", { name: "Export CSV" }))
+        .expectExact(
+          DownloadSnapshotsCsv.make({ entries: [{ record: capture, samples: downloaded }] }),
+        )
+        .resolve(DownloadSnapshotsCsv, Component.noop);
     }),
   );
 
@@ -76,6 +82,56 @@ describe("SnapshotViewer", () => {
           "No snapshots selected. Open one from the Snapshots dialog on the live scope.",
         ),
       ).toExist();
+      s.expect(Locator.text("Export CSV")).toBeAbsent();
+    }),
+  );
+
+  it.effect("enables CSV export once all compatible captures load and downloads from memory", () =>
+    Effect.gen(function* () {
+      const second = snapshot("snap-2");
+      const secondArgs = { id: second.id, durationSeconds: 0.1, sampleRateHz: 10_000 };
+      const secondDownloaded = {
+        channels: [[{ time: 0, value: 3 }], [{ time: 0, value: 4 }]],
+        durationSeconds: 0.1,
+      };
+
+      const exportButton = HtmlLocator.role("button", { name: "Export CSV" });
+      const s = yield* HtmlScene.make(SnapshotViewer, { ids: ["snap-1", "snap-2"] });
+      s.loaded("snapshots", [capture, second])
+        .expectMount(AttachSnapshotPlot({ channel: 0 }))
+        .expectMount(AttachSnapshotPlot({ channel: 1 }))
+        .keepPending("samples");
+      s.expect(exportButton).toBeDisabled();
+
+      s.loaded("samples", args, downloaded);
+      s.expect(exportButton).toBeDisabled();
+
+      // A failed sibling download should not block exporting the already plotted capture.
+      s.loadFailed(
+        "samples",
+        secondArgs,
+        new SnapshotSamplesError({ reason: "Sample download failed (500)." }),
+      );
+      s.expect(exportButton).toBeDisabled(false);
+      s.click(exportButton)
+        .expectExact(
+          DownloadSnapshotsCsv.make({ entries: [{ record: capture, samples: downloaded }] }),
+        )
+        .resolve(DownloadSnapshotsCsv, Component.noop);
+
+      s.loaded("samples", secondArgs, secondDownloaded);
+      s.expect(exportButton).toBeDisabled(false);
+
+      s.click(exportButton)
+        .expectExact(
+          DownloadSnapshotsCsv.make({
+            entries: [
+              { record: capture, samples: downloaded },
+              { record: second, samples: secondDownloaded },
+            ],
+          }),
+        )
+        .resolve(DownloadSnapshotsCsv, Component.noop);
     }),
   );
 });

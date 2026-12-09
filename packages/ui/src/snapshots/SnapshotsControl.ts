@@ -1,21 +1,23 @@
 import { PersistentId, SnapshotRecord } from "@vscope/shared";
-import { Layer, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { Command, Component, UiSchema, UiStruct } from "effect/ui";
-import { Html } from "effect/ui/html";
-import { AlertDialog } from "effect/ui/kit";
+import { Html, HtmlFiles } from "effect/ui/html";
+import { AlertDialog, Toaster } from "effect/ui/kit";
 
-import { RpcFailed, quiet, rpcCommand } from "../client.ts";
+import { RpcFailed, quiet, rpcCommand, runWithToast } from "../client.ts";
 import { formatDate, formatNumber, latest, snapshotIndex } from "../daemon.ts";
 import { SnapshotIndex } from "../queries.ts";
 import { snapshotsHref } from "../route.ts";
-import { snapshotsCompatible } from "../snapshotplot.ts";
+import { loadSnapshotSamples, snapshotsCompatible } from "../snapshotplot.ts";
 import { appStyles, sx } from "../styles.ts";
 import { Button, ButtonLabel, DockTrigger, LinkButton, StyledDialog } from "../widgets.ts";
+import { snapshotCsvFile } from "./csv.ts";
 
 export const SnapshotsControlMessage = UiSchema.TaggedEnum({
   RequestedOpen: {},
   RequestedClose: {},
   ToggledCompare: { id: PersistentId },
+  ClickedExport: { id: PersistentId },
   ClickedFavorite: { id: PersistentId, favorite: Schema.Boolean },
   ClickedDelete: { id: PersistentId },
   RequestedCloseDelete: {},
@@ -66,6 +68,35 @@ export class SetSnapshotFavorite extends Command.Service<SetSnapshotFavorite>()(
   );
 }
 
+// Fetches samples directly from the daemon without populating the viewer query cache.
+export class ExportSnapshotCsv extends Command.Service<ExportSnapshotCsv>()(
+  "vscope/ExportSnapshotCsv",
+  {
+    args: { id: PersistentId, record: SnapshotRecord },
+    success: Schema.Void,
+    error: RpcFailed,
+    mode: "switch",
+    group: ["id"],
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const toaster = yield* Toaster;
+      return ({ record }: { readonly id: PersistentId; readonly record: SnapshotRecord }) =>
+        runWithToast(
+          loadSnapshotSamples({
+            id: record.id,
+            durationSeconds: record.totalDurationSeconds,
+            sampleRateHz: record.sampleRateHz,
+          }).pipe(
+            Effect.flatMap((samples) => HtmlFiles.download(snapshotCsvFile([{ record, samples }]))),
+          ),
+          { id: `export-snapshot-${record.id}`, title: "Snapshot not exported" },
+        ).pipe(Effect.provideService(Toaster, toaster));
+    }),
+  );
+}
+
 const Model = Schema.Struct({
   open: Schema.Boolean,
   // Captures picked for comparison, in the order picked. The first one is
@@ -104,6 +135,11 @@ export const SnapshotsControlNoDeps = Html.component({
         return $.model;
       }
       return $.evolve({ compare: () => [...compare, id] });
+    },
+    ClickedExport: ($, { id }) => {
+      const record = latest($.queries.snapshots, []).find((entry) => entry.id === id);
+      if (record === undefined || !record.sample.stored) return $.model;
+      return $.run(ExportSnapshotCsv.make({ id, record }).pipe(quiet));
     },
     ClickedFavorite: ($, { id, favorite }) =>
       $.run(SetSnapshotFavorite.make({ id, favorite }).pipe(quiet)),
@@ -182,6 +218,7 @@ export const SnapshotsControlNoDeps = Html.component({
                       viewRow(h, snapshot, {
                         selected: compare.includes(snapshot.id),
                         compatible: anchor === undefined || snapshotsCompatible(anchor, snapshot),
+                        exporting: h.isRunning(ExportSnapshotCsv, { id: snapshot.id }),
                       }),
                     ),
               ),
@@ -252,7 +289,11 @@ const BinIcon = (h: H) =>
 const viewRow = (
   h: H,
   snapshot: SnapshotRecord,
-  state: { readonly selected: boolean; readonly compatible: boolean },
+  state: {
+    readonly selected: boolean;
+    readonly compatible: boolean;
+    readonly exporting: boolean;
+  },
 ) => {
   const compatible = state.selected || state.compatible;
   const favoriteLabel = snapshot.favorite
@@ -282,6 +323,18 @@ const viewRow = (
     sx(h.td, appStyles.tableCell, appStyles.tableActions).children(
       sx(h.div, appStyles.cluster, appStyles.tableActionsCluster).children(
         LinkButton(h, snapshotsHref([snapshot.id]), { small: true }).children("View"),
+        Button(h, { small: true })
+          .disabled(!snapshot.sample.stored || state.exporting)
+          .attr("aria-busy", state.exporting ? "true" : undefined)
+          .attr("aria-label", `Export ${snapshot.label} as CSV`)
+          .attr(
+            "title",
+            snapshot.sample.stored
+              ? `Export ${snapshot.label} as CSV`
+              : "Snapshot samples not stored",
+          )
+          .on("click", SnapshotsControlMessage.ClickedExport({ id: snapshot.id }))
+          .children(ButtonLabel(h, state.exporting ? "Exporting…" : "CSV")),
         sx(Button(h, { small: true }), appStyles.iconButton, snapshot.favorite && appStyles.starred)
           .attr("aria-label", favoriteLabel)
           .attr("aria-pressed", snapshot.favorite ? "true" : "false")
@@ -305,5 +358,7 @@ const viewRow = (
 };
 
 export const SnapshotsControl = SnapshotsControlNoDeps.pipe(
-  Component.provide(Layer.mergeAll(DeleteSnapshot.layer, SetSnapshotFavorite.layer)),
+  Component.provide(
+    Layer.mergeAll(DeleteSnapshot.layer, SetSnapshotFavorite.layer, ExportSnapshotCsv.layer),
+  ),
 );

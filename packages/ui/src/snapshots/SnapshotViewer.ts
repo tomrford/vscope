@@ -1,8 +1,8 @@
 import { SnapshotRecord } from "@vscope/shared";
 import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { Component, Mount, Subscription, UiSchema } from "effect/ui";
-import { Html } from "effect/ui/html";
+import { Command, Component, Mount, Subscription, UiSchema } from "effect/ui";
+import { Html, HtmlFiles } from "effect/ui/html";
 
 import { latest, snapshotIndex } from "../daemon.ts";
 import { channelColor } from "../liveplot.ts";
@@ -17,7 +17,8 @@ import {
   type SnapshotViewEntry,
 } from "../snapshotplot.ts";
 import { appStyles, sx } from "../styles.ts";
-import { Brand, LinkButton } from "../widgets.ts";
+import { Brand, Button, ButtonLabel, LinkButton } from "../widgets.ts";
+import { SnapshotCsvEntry, snapshotCsvFile } from "./csv.ts";
 
 export const AttachSnapshotPlot = Mount.make(
   "AttachSnapshotPlot",
@@ -32,7 +33,14 @@ type SamplesResults = Component.KeyedResults<typeof SnapshotSamples>;
 
 const SnapshotViewerMessage = UiSchema.TaggedEnum({
   IndexChanged: { index: Schema.Array(SnapshotRecord) },
+  ClickedExport: {},
 });
+
+export const DownloadSnapshotsCsv = Command.make(
+  "vscope/DownloadSnapshotsCsv",
+  { args: { entries: Schema.Array(SnapshotCsvEntry) } },
+  ({ entries }) => HtmlFiles.download(snapshotCsvFile(entries)).pipe(Effect.as(Component.noop)),
+);
 
 const samplesArgs = (record: SnapshotRecord) => ({
   id: record.id,
@@ -76,6 +84,22 @@ const viewEntries = (
       samples: AsyncResult.isSuccess(result) ? result.value : null,
     };
   });
+
+const readyExportEntries = (
+  compatible: ReadonlyArray<SnapshotRecord>,
+  samples: SamplesResults,
+): ReadonlyArray<SnapshotCsvEntry> | null => {
+  const entries: Array<SnapshotCsvEntry> = [];
+  for (const record of compatible) {
+    const result = samplesOf(samples, record);
+    if (AsyncResult.isSuccess(result)) {
+      entries.push({ record, samples: result.value });
+    } else if (!AsyncResult.isFailure(result)) {
+      return null;
+    }
+  }
+  return entries.length === 0 ? null : entries;
+};
 
 // Keyed without the decoded sample arrays (immutable once loaded): only
 // whether each capture has arrived.
@@ -121,6 +145,14 @@ export const SnapshotViewer = Html.component({
       });
       return { retained };
     },
+    ClickedExport: ($) => {
+      const records = viewedRecords($.props.ids, latest($.queries.snapshots, []), $.model.retained);
+      const entries = readyExportEntries(
+        partitionByCompatibility(records).compatible,
+        $.queries.samples,
+      );
+      return entries === null ? $.model : $.run(DownloadSnapshotsCsv.make({ entries }));
+    },
   },
   subscriptions: ({ model, props, queries }) => {
     const records = viewedRecords(props.ids, latest(queries.snapshots, []), model.retained);
@@ -136,6 +168,7 @@ export const SnapshotViewer = Html.component({
     const indexKnown = Option.isSome(AsyncResult.value(h.queries.snapshots));
     const records = viewedRecords(ids, latest(h.queries.snapshots, []), model.retained);
     const { compatible, incompatible } = partitionByCompatibility(records);
+    const exportEntries = readyExportEntries(compatible, h.queries.samples);
     const channelCount = compatible.reduce(
       (max, record) => Math.max(max, record.sample.channelCount),
       0,
@@ -176,6 +209,12 @@ export const SnapshotViewer = Html.component({
         sx(h.span, appStyles.miniStatus).children(
           compatible.map((record) => record.label).join(" · "),
         ),
+        compatible.length > 0
+          ? Button(h, { small: true })
+              .disabled(exportEntries === null)
+              .on("click", SnapshotViewerMessage.ClickedExport())
+              .children(ButtonLabel(h, "Export CSV"))
+          : null,
         LinkButton(h, liveHref(), { small: true, newTab: false }).children("Live scope"),
       ),
       sx(h.main, appStyles.body).children(
